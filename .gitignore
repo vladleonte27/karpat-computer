@@ -1,0 +1,9 @@
+dist/
+bin/
+*.exe
+karpat-computer
+karpat-computer-*
+kc
+.DS_Store
+.env
+.env.*
