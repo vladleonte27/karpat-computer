@@ -86,6 +86,7 @@ else
   BIN_SRC="$TMP_BIN"
 fi
 
+systemctl stop karpat-computer.service 2>/dev/null || true
 install -m 0755 "$BIN_SRC" "$INSTALL_BIN"
 ln -sf "$INSTALL_BIN" /usr/local/bin/kc
 
@@ -123,7 +124,8 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now karpat-computer.service
+systemctl enable karpat-computer.service
+systemctl restart karpat-computer.service
 sleep 2
 systemctl is-active --quiet karpat-computer.service
 echo "READY: karpat-computer active on 127.0.0.1:7700 (token stored at $TOKEN_FILE)"

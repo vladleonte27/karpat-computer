@@ -52,7 +52,8 @@ Then configure MCP and save this `SKILL.md` for whichever harness the user is ru
   "karpat-computer": {
     "type": "remote",
     "url": "http://127.0.0.1:7700/mcp",
-    "headers": { "Authorization": "Bearer <TOKEN>" }
+    "headers": { "Authorization": "Bearer <TOKEN>" },
+    "enabled": true
   }
   ```
   Save `SKILL.md` to `~/.config/opencode/skills/karpat-computer/SKILL.md`.
