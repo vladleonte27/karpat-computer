@@ -195,6 +195,9 @@ func (s *Server) execRunScript(ctx context.Context, args []string, opts map[stri
 	}
 	if timedOut {
 		data["timed_out"] = true
+		data["structured_error"] = true
+		data["code"] = "timeout"
+		data["error"] = fmt.Sprintf("script timed out after %.0fs and was killed", timeout.Seconds())
 		return CmdResponse{
 			OK:   false,
 			Out:  fmt.Sprintf("[timeout after %.0fs — script killed]\n%s", timeout.Seconds(), output),

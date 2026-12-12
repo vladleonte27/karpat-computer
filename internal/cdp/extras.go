@@ -187,12 +187,13 @@ func (b *Browser) VaultFillRef(ctx context.Context, target, secretValue, vaultLa
 	b.InvalidateRefs()
 	_, _ = b.CaptureFrame(ctx, 68)
 	u, t := b.PageInfo(ctx)
+	dBox := b.desktopBox(ctx, box)
 	return ActionOutcome{
 		Summary:   fmt.Sprintf("vault-filled %s (%s %q) from encrypted vault (%s) [redacted]", target, entry.Role, entry.Name, vaultLabel),
 		Changed:   true,
 		URL:       u,
 		Title:     t,
-		Box:       &box,
+		Box:       &dBox,
 		ViewportW: b.cfg.Width,
 		ViewportH: b.cfg.Height,
 	}, nil
@@ -211,12 +212,13 @@ func (b *Browser) HoverRef(ctx context.Context, target string) (ActionOutcome, e
 	time.Sleep(150 * time.Millisecond)
 	_, _ = b.CaptureFrame(ctx, 68)
 	u, t := b.PageInfo(ctx)
+	dBox := b.desktopBox(ctx, box)
 	return ActionOutcome{
 		Summary:   fmt.Sprintf("hovered %s (%s %q)", target, entry.Role, entry.Name),
 		Changed:   true,
 		URL:       u,
 		Title:     t,
-		Box:       &box,
+		Box:       &dBox,
 		ViewportW: b.cfg.Width,
 		ViewportH: b.cfg.Height,
 	}, nil
@@ -275,12 +277,13 @@ func (b *Browser) SelectOption(ctx context.Context, target, optionText string) (
 	b.InvalidateRefs()
 	_, _ = b.CaptureFrame(ctx, 68)
 	u, t := b.PageInfo(ctx)
+	dBox := b.desktopBox(ctx, box)
 	return ActionOutcome{
 		Summary:   fmt.Sprintf("selected %q in %s (%s %q)", fnRes.Result.Value, target, entry.Role, entry.Name),
 		Changed:   true,
 		URL:       u,
 		Title:     t,
-		Box:       &box,
+		Box:       &dBox,
 		ViewportW: b.cfg.Width,
 		ViewportH: b.cfg.Height,
 	}, nil
@@ -309,12 +312,13 @@ func (b *Browser) ClickXY(ctx context.Context, x, y float64, button string) (Act
 	b.InvalidateRefs()
 	_, _ = b.CaptureFrame(ctx, 68)
 	u, t := b.PageInfo(ctx)
+	dBox := b.desktopBox(ctx, Box{X: x - 8, Y: y - 8, W: 16, H: 16})
 	return ActionOutcome{
 		Summary:   fmt.Sprintf("clicked (%d,%d) on %s", int(x), int(y), u),
 		Changed:   true,
 		URL:       u,
 		Title:     t,
-		Box:       &Box{X: x - 8, Y: y - 8, W: 16, H: 16},
+		Box:       &dBox,
 		ViewportW: b.cfg.Width,
 		ViewportH: b.cfg.Height,
 	}, nil
@@ -368,12 +372,13 @@ func (b *Browser) UploadFile(ctx context.Context, target string, paths []string)
 	b.InvalidateRefs()
 	_, _ = b.CaptureFrame(ctx, 68)
 	u, t := b.PageInfo(ctx)
+	dBox := b.desktopBox(ctx, box)
 	return ActionOutcome{
 		Summary:   fmt.Sprintf("uploaded %d file(s) into %s", len(paths), target),
 		Changed:   true,
 		URL:       u,
 		Title:     t,
-		Box:       &box,
+		Box:       &dBox,
 		ViewportW: b.cfg.Width,
 		ViewportH: b.cfg.Height,
 	}, nil
@@ -436,11 +441,13 @@ func (b *Browser) FillSelector(ctx context.Context, selector, value string) (Act
 	b.InvalidateRefs()
 	_, _ = b.CaptureFrame(ctx, 68)
 	u, t := b.PageInfo(ctx)
+	dBox := b.desktopBox(ctx, Box{X: pt.X - 10, Y: pt.Y - 10, W: 20, H: 20})
 	return ActionOutcome{
 		Summary:   fmt.Sprintf("filled selector %q (%d chars)", selector, len(value)),
 		Changed:   true,
 		URL:       u,
 		Title:     t,
+		Box:       &dBox,
 		ViewportW: b.cfg.Width,
 		ViewportH: b.cfg.Height,
 	}, nil

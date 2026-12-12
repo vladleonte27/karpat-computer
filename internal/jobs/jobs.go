@@ -16,6 +16,7 @@ import (
 const (
 	maxJobs        = 32
 	maxOutputBytes = 64 * 1024
+	finishedJobTTL = 30 * time.Minute
 )
 
 // Info is a JSON-safe snapshot of a background job running on the VPS.
@@ -173,6 +174,7 @@ func (m *Manager) Status(id string, tailBytes int) (Info, error) {
 
 func (m *Manager) List() []Info {
 	m.mu.Lock()
+	m.pruneExpiredLocked()
 	list := make([]*job, 0, len(m.jobs))
 	for _, j := range m.jobs {
 		list = append(list, j)
@@ -184,6 +186,23 @@ func (m *Manager) List() []Info {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
 	return out
+}
+
+// Cleanup removes all completed/failed/killed jobs immediately and returns how many were removed.
+func (m *Manager) Cleanup() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	removed := 0
+	for id, j := range m.jobs {
+		j.mu.Lock()
+		st := j.status
+		j.mu.Unlock()
+		if st != "running" {
+			delete(m.jobs, id)
+			removed++
+		}
+	}
+	return removed
 }
 
 func (m *Manager) Kill(id string) (Info, error) {
@@ -216,7 +235,21 @@ func (m *Manager) StopAll() {
 	}
 }
 
+func (m *Manager) pruneExpiredLocked() {
+	cutoff := time.Now().UTC().Add(-finishedJobTTL)
+	for id, j := range m.jobs {
+		j.mu.Lock()
+		st := j.status
+		fin := j.finishedAt
+		j.mu.Unlock()
+		if st != "running" && !fin.IsZero() && fin.Before(cutoff) {
+			delete(m.jobs, id)
+		}
+	}
+}
+
 func (m *Manager) pruneLocked() {
+	m.pruneExpiredLocked()
 	if len(m.jobs) < maxJobs {
 		return
 	}

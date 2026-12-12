@@ -1084,7 +1084,7 @@ func (b *Browser) resolveRefBox(ctx context.Context, ref string) (snap.RefEntry,
 		"backendNodeId": entry.BackendDOMNodeID,
 	})
 	if err != nil {
-		return entry, Box{}, fmt.Errorf("element %s (%s %q) is no longer attached or visible — run `snapshot -i`", ref, entry.Role, entry.Name)
+		return entry, Box{}, fmt.Errorf("element %s (%s %q) is no longer attached or visible — call computer_observe to refresh refs", ref, entry.Role, entry.Name)
 	}
 	var res struct {
 		Model struct {

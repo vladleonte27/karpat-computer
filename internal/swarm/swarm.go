@@ -436,6 +436,7 @@ func (m *Manager) ForwardCmd(ctx context.Context, name string, payload map[strin
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Karpat-Token", m.cfg.Token)
+	req.Header.Set("X-Karpat-Primary-Approved", "1")
 	resp, err := m.httpc.Do(req)
 	if err != nil {
 		return nil, err

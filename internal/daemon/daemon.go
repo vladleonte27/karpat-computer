@@ -635,6 +635,17 @@ type CmdResponse struct {
 	Data map[string]any `json:"data,omitempty"`
 }
 
+type ctxKeyPrimaryApproved struct{}
+
+func withPrimaryApproved(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ctxKeyPrimaryApproved{}, true)
+}
+
+func isPrimaryApproved(ctx context.Context) bool {
+	v, _ := ctx.Value(ctxKeyPrimaryApproved{}).(bool)
+	return v
+}
+
 func (s *Server) handleCmd(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, CmdResponse{OK: false, Out: "method not allowed"})
@@ -645,7 +656,11 @@ func (s *Server) handleCmd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, CmdResponse{OK: false, Out: "invalid JSON"})
 		return
 	}
-	resp := s.ExecuteCmd(r.Context(), req)
+	ctx := r.Context()
+	if os.Getenv("KC_SWARM_WORKER") == "1" && r.Header.Get("X-Karpat-Primary-Approved") == "1" {
+		ctx = withPrimaryApproved(ctx)
+	}
+	resp := s.ExecuteCmd(ctx, req)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -752,7 +767,20 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 		startURL, _ := opts["url"].(string)
 		info, err := s.swarm.Spawn(ctx, name, mode, startURL)
 		if err != nil {
-			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+			code := "spawn_error"
+			if strings.Contains(err.Error(), "slot limit reached") {
+				code = "slot_limit"
+			}
+			return CmdResponse{
+				OK:  false,
+				Out: "error: " + err.Error(),
+				Data: map[string]any{
+					"structured_error": true,
+					"code":             code,
+					"error":            err.Error(),
+					"capacity":         s.swarm.Capacity(),
+				},
+			}
 		}
 		s.recordAction("swarm.spawn", fmt.Sprintf("spawned isolated swarm computer %q on %s (%s)", info.Name, info.BaseURL, info.Display), nil, "", "", "", "")
 		return CmdResponse{
@@ -767,7 +795,15 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 			name = args[0]
 		}
 		if err := s.swarm.Stop(name); err != nil {
-			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+			return CmdResponse{
+				OK:  false,
+				Out: "error: " + err.Error(),
+				Data: map[string]any{
+					"structured_error": true,
+					"code":             "not_found",
+					"error":            err.Error(),
+				},
+			}
 		}
 		s.recordAction("swarm.stop", "stopped swarm computer "+name, nil, "", "", "", "")
 		return CmdResponse{OK: true, Out: "stopped swarm computer " + name}
@@ -801,6 +837,29 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 				}
 			}
 		}
+		if dryRun, _ := opts["dry_run"].(bool); dryRun {
+			gate, reason := "allowed", ""
+			if s.policy != nil {
+				if ask, r := s.policy.Evaluate(subCmd, "", target); ask {
+					gate, reason = "approval_required", r
+				}
+			}
+			out := fmt.Sprintf("[%s] dry_run:%s (%s)", name, gate, subCmd)
+			if reason != "" {
+				out += " — " + reason
+			}
+			return CmdResponse{
+				OK:  true,
+				Out: out,
+				Data: map[string]any{
+					"dry_run": true,
+					"worker":  name,
+					"cmd":     subCmd,
+					"gate":    gate,
+					"reason":  reason,
+				},
+			}
+		}
 		if resp, blocked := s.approvalGate(ctx, subCmd, "", target, s.cfg.HoldWait); blocked {
 			return resp
 		}
@@ -809,7 +868,20 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 		}
 		resMap, err := s.swarm.ForwardCmd(ctx, name, payload)
 		if err != nil {
-			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+			code := "worker_error"
+			if strings.Contains(err.Error(), "is not running") {
+				code = "not_found"
+			}
+			return CmdResponse{
+				OK:  false,
+				Out: "error: " + err.Error(),
+				Data: map[string]any{
+					"structured_error": true,
+					"code":             code,
+					"worker":           name,
+					"error":            err.Error(),
+				},
+			}
 		}
 		okVal, _ := resMap["ok"].(bool)
 		outStr, _ := resMap["out"].(string)
@@ -895,12 +967,29 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 // for Approve / Deny / Take Over. Returns (response, true) when the action must not run.
 // Must be called OUTSIDE cmdMu so /view stays responsive while the human decides.
 func (s *Server) approvalGate(ctx context.Context, cmd, curURL, target string, waitDur time.Duration) (CmdResponse, bool) {
-	if s.policy == nil {
+	if s.policy == nil || isPrimaryApproved(ctx) {
 		return CmdResponse{}, false
 	}
 	ask, reason := s.policy.Evaluate(cmd, curURL, target)
 	if !ask {
 		return CmdResponse{}, false
+	}
+	// Swarm workers run headless without a dedicated interactive approval UI;
+	// if reached directly without primary approval, return a synchronous verdict immediately.
+	if os.Getenv("KC_SWARM_WORKER") == "1" {
+		out := fmt.Sprintf("STOP [approval_required]: %s (%s)", cmd, reason)
+		return CmdResponse{
+			OK:  false,
+			Out: out,
+			Data: map[string]any{
+				"structured_error":  true,
+				"code":              "approval_required",
+				"gate":              "approval_required",
+				"approval_decision": "approval_required",
+				"reason":            reason,
+				"error":             out,
+			},
+		}, true
 	}
 	pending := s.policy.CreatePending(cmd, curURL, target, reason)
 	s.recordAction("approval.pending", fmt.Sprintf("awaiting approval [%s]: %s — %s", pending.ID, cmd, reason), nil, curURL, "", "approval_required", reason)
@@ -909,16 +998,33 @@ func (s *Server) approvalGate(ctx context.Context, cmd, curURL, target string, w
 	case "approve", "always_allow":
 		return CmdResponse{}, false
 	case "takeover":
+		out := fmt.Sprintf("paused: human clicked Take Over on approval gate (%s). Retry after handback.", reason)
 		return CmdResponse{
-			OK:   false,
-			Out:  fmt.Sprintf("paused: human clicked Take Over on approval gate (%s). Retry after handback.", reason),
-			Data: map[string]any{"human_has_control": true, "approval_decision": "takeover"},
+			OK:  false,
+			Out: out,
+			Data: map[string]any{
+				"structured_error":  true,
+				"code":              "takeover",
+				"gate":              "takeover",
+				"human_has_control": true,
+				"approval_decision": "takeover",
+				"reason":            reason,
+				"error":             out,
+			},
 		}, true
 	default:
+		out := fmt.Sprintf("STOP [approval_%s]: human did not approve %s (%s)", res.Decision, cmd, reason)
 		return CmdResponse{
-			OK:   false,
-			Out:  fmt.Sprintf("STOP [approval_%s]: human did not approve %s (%s)", res.Decision, cmd, reason),
-			Data: map[string]any{"approval_decision": res.Decision, "reason": reason},
+			OK:  false,
+			Out: out,
+			Data: map[string]any{
+				"structured_error":  true,
+				"code":              "approval_" + res.Decision,
+				"gate":              "approval_required",
+				"approval_decision": res.Decision,
+				"reason":            reason,
+				"error":             out,
+			},
 		}, true
 	}
 }
@@ -961,7 +1067,17 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		}
 		info, err := s.jobs.Status(args[0], tail)
 		if err != nil {
-			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+			return CmdResponse{
+				OK:  false,
+				Out: "error: " + err.Error(),
+				Data: map[string]any{
+					"structured_error": true,
+					"code":             "not_found",
+					"found":            false,
+					"job_id":           args[0],
+					"error":            err.Error(),
+				},
+			}
 		}
 		out := fmt.Sprintf("job %s: status=%s exit_code=%d duration=%dms (%d bytes output)", info.ID, info.Status, info.ExitCode, info.DurationMs, info.OutputSize)
 		if strings.TrimSpace(info.OutputTail) != "" {
@@ -969,22 +1085,56 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		}
 		return CmdResponse{OK: true, Out: out, Data: map[string]any{"job": info}}
 	case "job_list":
-		list := s.jobs.List()
+		cleaned := 0
+		if c, _ := opts["cleanup"].(bool); c {
+			cleaned = s.jobs.Cleanup()
+		}
+		statusFilter := strings.ToLower(strings.TrimSpace(fmt.Sprint(opts["status"])))
+		if statusFilter == "<nil>" || statusFilter == "all" {
+			statusFilter = ""
+		}
+		all := s.jobs.List()
+		list := make([]jobs.Info, 0, len(all))
+		for _, j := range all {
+			if statusFilter != "" && strings.ToLower(j.Status) != statusFilter {
+				continue
+			}
+			list = append(list, j)
+		}
 		if len(list) == 0 {
-			return CmdResponse{OK: true, Out: "(no background jobs started yet)", Data: map[string]any{"jobs": list}}
+			msg := "(no background jobs started yet)"
+			if cleaned > 0 {
+				msg = fmt.Sprintf("(cleaned up %d finished job(s); no active jobs)", cleaned)
+			} else if statusFilter != "" {
+				msg = fmt.Sprintf("(no background jobs with status=%q)", statusFilter)
+			}
+			return CmdResponse{OK: true, Out: msg, Data: map[string]any{"jobs": list, "cleaned": cleaned}}
 		}
 		var lines []string
+		if cleaned > 0 {
+			lines = append(lines, fmt.Sprintf("cleaned up %d finished job(s):", cleaned))
+		}
 		for _, j := range list {
 			lines = append(lines, fmt.Sprintf("- %s [%s, exit=%d, %dms]: %s", j.ID, j.Status, j.ExitCode, j.DurationMs, j.Command))
 		}
-		return CmdResponse{OK: true, Out: strings.Join(lines, "\n"), Data: map[string]any{"jobs": list}}
+		return CmdResponse{OK: true, Out: strings.Join(lines, "\n"), Data: map[string]any{"jobs": list, "cleaned": cleaned}}
 	case "job_kill":
 		if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
 			return CmdResponse{OK: false, Out: "error: job_kill requires <id>"}
 		}
 		info, err := s.jobs.Kill(args[0])
 		if err != nil {
-			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+			return CmdResponse{
+				OK:  false,
+				Out: "error: " + err.Error(),
+				Data: map[string]any{
+					"structured_error": true,
+					"code":             "not_found",
+					"found":            false,
+					"job_id":           args[0],
+					"error":            err.Error(),
+				},
+			}
 		}
 		s.recordAction("job.kill", "killed background job "+info.ID, nil, "", "", "", "")
 		return CmdResponse{OK: true, Out: fmt.Sprintf("killed job %s (status=%s)", info.ID, info.Status), Data: map[string]any{"job": info}}
@@ -1048,22 +1198,46 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		if n, ok := opts["limit"].(float64); ok && n > 0 && n <= 120 {
 			limit = int(n)
 		}
-		s.logMu.RLock()
-		start := 0
-		if len(s.actions) > limit {
-			start = len(s.actions) - limit
+		filterSub := strings.ToLower(strings.TrimSpace(fmt.Sprint(opts["filter"])))
+		if filterSub == "<nil>" {
+			filterSub = ""
 		}
-		recent := append([]ActionLogEntry(nil), s.actions[start:]...)
+		cmdFilter := strings.ToLower(strings.TrimSpace(fmt.Sprint(opts["cmd"])))
+		if cmdFilter == "<nil>" {
+			cmdFilter = ""
+		}
+		s.logMu.RLock()
+		all := append([]ActionLogEntry(nil), s.actions...)
 		s.logMu.RUnlock()
+		var filtered []ActionLogEntry
+		for _, a := range all {
+			if cmdFilter != "" && !strings.HasPrefix(strings.ToLower(a.Cmd), cmdFilter) {
+				continue
+			}
+			if filterSub != "" {
+				hay := strings.ToLower(a.Cmd + " " + a.Text + " " + a.StopClass)
+				if !strings.Contains(hay, filterSub) {
+					continue
+				}
+			}
+			filtered = append(filtered, a)
+		}
+		if len(filtered) > limit {
+			filtered = filtered[len(filtered)-limit:]
+		}
 		var lines []string
-		for _, a := range recent {
+		for _, a := range filtered {
 			ts := time.Unix(int64(a.Timestamp), 0).UTC().Format("15:04:05")
 			lines = append(lines, fmt.Sprintf("%s [%s] %s", ts, a.Cmd, a.Text))
 		}
 		if len(lines) == 0 {
-			lines = []string{"(no audit entries yet)"}
+			if filterSub != "" || cmdFilter != "" {
+				lines = []string{"(no matching audit entries)"}
+			} else {
+				lines = []string{"(no audit entries yet)"}
+			}
 		}
-		return CmdResponse{OK: true, Out: strings.Join(lines, "\n"), Data: map[string]any{"actions": recent}}
+		return CmdResponse{OK: true, Out: strings.Join(lines, "\n"), Data: map[string]any{"actions": filtered}}
 	case "vault_list":
 		kind := vault.ItemKind("")
 		if len(args) > 0 {

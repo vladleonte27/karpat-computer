@@ -45,7 +45,7 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 	if !interactive {
 		limit = 300
 	}
-	if n, ok := opts["limit"].(float64); ok && n >= 10 && n <= 600 {
+	if n, ok := opts["limit"].(float64); ok && n >= 1 && n <= 600 {
 		limit = int(n)
 	}
 	afterRef := ""
@@ -70,6 +70,8 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 	refCount := 0
 	truncated := 0
 	nextAfter := ""
+	pastLastRef := false
+	lastPageRef := ""
 
 	// Only print Desktop windows when >1 window exists or a non-browser app is focused (cuts noise).
 	if len(wins) > 1 || (!browserFocused && len(wins) > 0) {
@@ -96,7 +98,11 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 				fmt.Fprintf(&sb, "STOP [%s]: %s\n", stopCls, stopRsn)
 			}
 			if mode == "refs" || mode == "both" {
-				lines := res.Lines
+				allLines := res.Lines
+				lines := allLines
+				if len(allLines) > 0 {
+					lastPageRef = extractRefFromLine(allLines[len(allLines)-1])
+				}
 				if afterRef != "" {
 					startIdx := len(lines)
 					needle1 := "[ref=" + afterRef + "]"
@@ -109,6 +115,9 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 					}
 					if startIdx >= len(lines) {
 						lines = nil
+						if len(allLines) > 0 {
+							pastLastRef = true
+						}
 					} else {
 						lines = lines[startIdx:]
 					}
@@ -117,18 +126,20 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 					truncated = len(lines) - limit + res.Truncated
 					lines = lines[:limit]
 					// Extract last ref on this page so agent can paginate cleanly with after="eN".
-					lastLine := lines[len(lines)-1]
-					if lb := strings.Index(lastLine, "[ref="); lb >= 0 {
-						rest := lastLine[lb+5:]
-						if rb := strings.IndexByte(rest, ']'); rb > 0 {
-							nextAfter = rest[:rb]
-						}
-					}
+					nextAfter = extractRefFromLine(lines[len(lines)-1])
 				} else {
 					truncated = res.Truncated
 				}
 				if len(lines) == 0 {
-					sb.WriteString("(no interactive accessibility controls found)\n")
+					if pastLastRef {
+						if lastPageRef != "" {
+							fmt.Fprintf(&sb, "(after=%q is at or past the last ref %s — next_after=null; omit after to start from e1)\n", afterRef, lastPageRef)
+						} else {
+							fmt.Fprintf(&sb, "(after=%q is at or past the end of %d lines — next_after=null; omit after to start from the beginning)\n", afterRef, len(allLines))
+						}
+					} else {
+						sb.WriteString("(no interactive accessibility controls found)\n")
+					}
 				} else {
 					sb.WriteString(strings.Join(lines, "\n"))
 					if truncated > 0 {
@@ -179,6 +190,12 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 	}
 	if nextAfter != "" {
 		data["next_after"] = nextAfter
+	} else if pastLastRef {
+		data["next_after"] = nil
+		data["past_last_ref"] = true
+		if lastPageRef != "" {
+			data["last_ref"] = lastPageRef
+		}
 	}
 	if len(wins) > 0 {
 		data["windows"] = wins
@@ -562,4 +579,14 @@ func sortedRefKeys(refs map[string]snap.RefEntry) []string {
 		return keys[i] < keys[j]
 	})
 	return keys
+}
+
+func extractRefFromLine(line string) string {
+	if lb := strings.Index(line, "[ref="); lb >= 0 {
+		rest := line[lb+5:]
+		if rb := strings.IndexByte(rest, ']'); rb > 0 {
+			return rest[:rb]
+		}
+	}
+	return ""
 }

@@ -239,8 +239,14 @@ func MCPTools() []map[string]any {
 		},
 		{
 			"name":        "computer_job_list",
-			"description": "List all recent and running background jobs on the VPS.",
-			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			"description": "List recent and running background jobs on the VPS (finished jobs auto-expire after 30m). Pass status='running' to filter or cleanup=true to clear finished jobs.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"status":  map[string]any{"type": "string", "enum": []string{"all", "running", "done", "failed", "killed"}, "description": "Optional status filter"},
+					"cleanup": map[string]any{"type": "boolean", "description": "Remove all completed/failed/killed jobs immediately"},
+				},
+			},
 		},
 		{
 			"name":        "computer_job_kill",
@@ -307,7 +313,9 @@ func MCPTools() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"limit": map[string]any{"type": "integer", "description": "Max recent entries (default 30, max 120)"},
+					"limit":  map[string]any{"type": "integer", "description": "Max recent entries (default 30, max 120)"},
+					"filter": map[string]any{"type": "string", "description": "Optional case-insensitive substring filter across cmd, text, url, stop_class"},
+					"cmd":    map[string]any{"type": "string", "description": "Optional action/command prefix filter (e.g. 'approval', 'swarm', 'exec', 'run_script')"},
 				},
 			},
 		},
@@ -641,15 +649,16 @@ func MCPTools() []map[string]any {
 		},
 		{
 			"name":        "swarm_cmd",
-			"description": "Run ANY karpat-computer command (observe, do, open, read, exec, vault_login, etc.) on a named swarm worker's isolated computer in parallel without blocking the primary computer.",
+			"description": "Run ANY karpat-computer command (observe, do, open, read, exec, vault_login, etc.) on a named swarm worker's isolated computer in parallel without blocking the primary computer. Pass dry_run=true to check the policy gate synchronously without executing.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"name", "cmd"},
 				"properties": map[string]any{
-					"name": map[string]any{"type": "string", "description": "Swarm worker name from swarm_spawn"},
-					"cmd":  map[string]any{"type": "string", "description": "Command verb (observe, do, open, read, exec, status, tabs, etc.)"},
-					"args": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"opts": map[string]any{"type": "object"},
+					"name":    map[string]any{"type": "string", "description": "Swarm worker name from swarm_spawn"},
+					"cmd":     map[string]any{"type": "string", "description": "Command verb (observe, do, open, read, exec, status, tabs, etc.)"},
+					"args":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"opts":    map[string]any{"type": "object"},
+					"dry_run": map[string]any{"type": "boolean", "description": "If true, evaluate policy gate synchronously and return {gate:'allowed'|'approval_required', reason} without executing"},
 				},
 			},
 		},
@@ -676,7 +685,7 @@ var cachedCompactMCPTools = CompactMCPTools()
 const runScriptToolDescription = "ZERO PING-PONG: run ONE multi-step Python (default) or bash script on the VPS and get back only what it prints. " +
 	"A pre-authenticated `kc` module is already imported: kc.open(url), kc.observe(mode='both'), kc.read(max_chars), kc.do(steps), " +
 	"kc.click(ref), kc.fill(ref, text, enter=True), kc.sh(cmd), kc.vault_login(item), kc.memory_store(key, value), kc.memory_recall(query), " +
-	"kc.swarm_spawn(name), kc.swarm_cmd(name, verb, *args), kc.swarm_stop(name), kc.parallel(fn, items), kc.cmd(verb, *args, **opts) for any verb. " +
+	"kc.swarm_spawn(name), kc.swarm_cmd(name, verb, *args), kc.swarm_stop(name), kc.parallel(fn, items, workers=8) -> list (maps fn over items on a thread pool in order), kc.cmd(verb, *args, **opts) for any verb. " +
 	"Each returns a dict with .ok/.out/.data. Use it for scraping, filtering, loops and parallel swarm fan-out instead of many tool calls. " +
 	"Bash scripts get a `kc <verb> [args]` CLI. Timeout default 60s (max 300), output capped at 16KB. Requires --allow-exec."
 
@@ -826,7 +835,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 				},
 				"serverInfo": map[string]any{
 					"name":    "karpat-computer",
-					"version": "0.10.0",
+					"version": "0.11.0",
 				},
 				"instructions": mcpInstructions(compact),
 			},
@@ -864,8 +873,33 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		res := s.ExecuteCmd(r.Context(), cmdReq)
+		isErr := !res.OK
+		textOut := res.Out
+		if !res.OK && res.Data != nil {
+			if se, _ := res.Data["structured_error"].(bool); se {
+				// Return structured JSON data without isError=true so agent runtimes can branch
+				// cleanly on recoverable outcomes (slot_limit, not_found, timeout, approval_required).
+				payload := map[string]any{
+					"ok":      false,
+					"message": res.Out,
+				}
+				for k, v := range res.Data {
+					if k == "structured_error" || k == "image_b64" {
+						continue
+					}
+					payload[k] = v
+				}
+				if _, hasErr := payload["error"]; !hasErr {
+					payload["error"] = res.Out
+				}
+				if raw, err := json.Marshal(payload); err == nil {
+					textOut = string(raw)
+					isErr = false
+				}
+			}
+		}
 		content := []map[string]any{
-			{"type": "text", "text": res.Out},
+			{"type": "text", "text": textOut},
 		}
 		includeImg := true
 		if v, ok := p.Arguments["include_image"].(bool); ok {
@@ -885,7 +919,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			ID:      req.ID,
 			Result: map[string]any{
 				"content": content,
-				"isError": !res.OK,
+				"isError": isErr,
 			},
 		})
 	default:
@@ -1054,7 +1088,7 @@ func mapMCPToolToCmd(name string, args map[string]any) (CmdRequest, bool) {
 		}
 		return CmdRequest{Cmd: "job_status", Args: []string{str("id")}, Opts: o}, true
 	case "computer_job_list":
-		return CmdRequest{Cmd: "job_list"}, true
+		return CmdRequest{Cmd: "job_list", Opts: args}, true
 	case "computer_job_kill":
 		return CmdRequest{Cmd: "job_kill", Args: []string{str("id")}}, true
 	case "memory_store":

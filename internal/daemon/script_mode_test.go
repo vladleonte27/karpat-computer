@@ -278,4 +278,126 @@ func TestSwarmCmdRespectsPrimaryPolicy(t *testing.T) {
 	if res.OK || !strings.Contains(res.Out, "STOP [approval_") {
 		t.Fatalf("swarm_cmd must be gated by the primary policy before forwarding, got %+v", res)
 	}
+
+	// Synchronous dry_run verdict without blocking or executing.
+	dryBad := srv.ExecuteCmd(context.Background(), CmdRequest{Cmd: "swarm_cmd", Opts: map[string]any{
+		"name": "scout-1", "cmd": "exec", "args": []any{"rm -rf /tmp/nope"}, "dry_run": true,
+	}})
+	if !dryBad.OK || dryBad.Data["gate"] != "approval_required" {
+		t.Fatalf("expected dry_run approval_required, got %+v", dryBad)
+	}
+	dryOk := srv.ExecuteCmd(context.Background(), CmdRequest{Cmd: "swarm_cmd", Opts: map[string]any{
+		"name": "scout-1", "cmd": "exec", "args": []any{"echo hi"}, "dry_run": true,
+	}})
+	if !dryOk.OK || dryOk.Data["gate"] != "allowed" {
+		t.Fatalf("expected dry_run allowed, got %+v", dryOk)
+	}
+}
+
+func TestSwarmWorkerNeverHangsOnPolicyGate(t *testing.T) {
+	t.Setenv("KC_SWARM_WORKER", "1")
+	srv, ts := newScriptTestServer(t, true)
+	srv.cfg.HoldWait = 30 * time.Second // would hang 30s if worker called policy.Wait!
+
+	start := time.Now()
+	// Direct call without primary approval -> instant synchronous STOP, zero wait.
+	res := srv.ExecuteCmd(context.Background(), CmdRequest{Cmd: "exec", Args: []string{"rm -rf /tmp/never-runs"}})
+	if res.OK || res.Data["gate"] != "approval_required" {
+		t.Fatalf("expected immediate approval_required on unapproved worker, got %+v", res)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("worker policy gate blocked instead of returning synchronously (%v)", time.Since(start))
+	}
+
+	// Authenticated call with X-Karpat-Primary-Approved: 1 (already vetted by primary) -> skips double-gate!
+	body := `{"cmd":"exec","args":["echo approved-ok # rm -rf /"]}`
+	req, _ := http.NewRequest("POST", ts.URL+"/cmd", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Karpat-Token", scriptTestToken)
+	req.Header.Set("X-Karpat-Primary-Approved", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("worker /cmd: %v", err)
+	}
+	defer resp.Body.Close()
+	var parsed CmdResponse
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !parsed.OK || !strings.Contains(parsed.Out, "approved-ok") {
+		t.Fatalf("primary-approved worker command should run without double-blocking, got %+v", parsed)
+	}
+}
+
+func TestRunScriptCleanTracebackAndStructuredMCPErrors(t *testing.T) {
+	requirePython(t)
+	srv, ts := newScriptTestServer(t, true)
+
+	// 1. Python runtime error strips /tmp/kc-script-*/kc.py harness frames.
+	res := srv.ExecuteCmd(context.Background(), CmdRequest{Cmd: "run_script", Opts: map[string]any{
+		"code": "x = 1 / 0\n",
+	}})
+	if !res.OK || res.Data["exit_code"] != 1 {
+		t.Fatalf("expected exit_code=1, got %+v", res)
+	}
+	if strings.Contains(res.Out, "kc.py") || strings.Contains(res.Out, "kc-script-") {
+		t.Fatalf("traceback leaked internal harness frames/path: %s", res.Out)
+	}
+	if !strings.Contains(res.Out, `File "script.py"`) || !strings.Contains(res.Out, "ZeroDivisionError") {
+		t.Fatalf("traceback missing clean script.py frame: %s", res.Out)
+	}
+
+	// 2. Python SyntaxError also strips internal temp paths.
+	syn := srv.ExecuteCmd(context.Background(), CmdRequest{Cmd: "run_script", Opts: map[string]any{
+		"code": "this is not python(((\n",
+	}})
+	if strings.Contains(syn.Out, "kc.py") || strings.Contains(syn.Out, "kc-script-") {
+		t.Fatalf("syntax error leaked internal harness path: %s", syn.Out)
+	}
+
+	// 3. MCP structured errors (timeout & bad job id) return JSON data with isError=false.
+	timeoutCall := mcpPost(t, ts, "/mcp", map[string]any{
+		"jsonrpc": "2.0", "id": 10, "method": "tools/call",
+		"params": map[string]any{"name": "computer_run_script", "arguments": map[string]any{
+			"code": "import time; time.sleep(5)", "timeout_sec": 1,
+		}},
+	})
+	tRes := timeoutCall["result"].(map[string]any)
+	if tRes["isError"] == true {
+		t.Fatalf("expected structured non-throwing MCP error for timeout, got %v", timeoutCall)
+	}
+	var tJSON map[string]any
+	if err := json.Unmarshal([]byte(tRes["content"].([]any)[0].(map[string]any)["text"].(string)), &tJSON); err != nil {
+		t.Fatalf("timeout MCP text not JSON: %v", err)
+	}
+	if tJSON["ok"] != false || tJSON["code"] != "timeout" || tJSON["timed_out"] != true {
+		t.Fatalf("unexpected timeout JSON: %v", tJSON)
+	}
+
+	jobCall := mcpPost(t, ts, "/mcp", map[string]any{
+		"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+		"params": map[string]any{"name": "computer_job_status", "arguments": map[string]any{"id": "job_missing"}},
+	})
+	jRes := jobCall["result"].(map[string]any)
+	if jRes["isError"] == true {
+		t.Fatalf("expected structured non-throwing MCP error for missing job, got %v", jobCall)
+	}
+	var jJSON map[string]any
+	if err := json.Unmarshal([]byte(jRes["content"].([]any)[0].(map[string]any)["text"].(string)), &jJSON); err != nil {
+		t.Fatalf("missing job MCP text not JSON: %v", err)
+	}
+	if jJSON["ok"] != false || jJSON["code"] != "not_found" || jJSON["found"] != false {
+		t.Fatalf("unexpected missing job JSON: %v", jJSON)
+	}
+
+	// 4. audit_log supports filter and cmd params; job_list supports cleanup.
+	srv.recordAction("swarm.spawn", "spawned alpha-box", nil, "", "", "", "")
+	al := srv.ExecuteCmd(context.Background(), CmdRequest{Cmd: "audit_log", Opts: map[string]any{"filter": "alpha-box", "cmd": "swarm"}})
+	if !al.OK || !strings.Contains(al.Out, "alpha-box") {
+		t.Fatalf("audit_log filter failed: %+v", al)
+	}
+	jl := srv.ExecuteCmd(context.Background(), CmdRequest{Cmd: "job_list", Opts: map[string]any{"cleanup": true}})
+	if !jl.OK {
+		t.Fatalf("job_list cleanup failed: %+v", jl)
+	}
 }

@@ -188,6 +188,28 @@ def parallel(fn, items, workers=8):
         return list(ex.map(fn, items))
 
 
+def _format_user_traceback(exc):
+    import traceback
+
+    if isinstance(exc, SyntaxError):
+        lines = traceback.format_exception_only(type(exc), exc)
+        return "".join(lines).rstrip()
+    tb = exc.__traceback__
+    frames = traceback.extract_tb(tb)
+    # Strip internal kc.py harness frames so errors start cleanly in user script.py.
+    user_frames = []
+    seen_script = False
+    for fr in frames:
+        if fr.filename == "script.py":
+            seen_script = True
+        if seen_script or not fr.filename.endswith("kc.py"):
+            user_frames.append(fr)
+    out = ["Traceback (most recent call last):"]
+    out.extend(f.rstrip() for f in traceback.format_list(user_frames))
+    out.extend(f.rstrip() for f in traceback.format_exception_only(type(exc), exc))
+    return "\n".join(out)
+
+
 def _main(argv):
     if len(argv) >= 2 and argv[0] == "--run":
         path = argv[1]
@@ -195,10 +217,22 @@ def _main(argv):
 
         with builtins.open(path, "r", encoding="utf-8") as f:
             src = f.read()
-        g = {"__name__": "__main__", "__file__": path, "kc": _kc, "json": json}
-        sys.argv = [path] + argv[2:]
-        exec(compile(src, path, "exec"), g)
-        return 0
+        g = {"__name__": "__main__", "__file__": "script.py", "kc": _kc, "json": json}
+        sys.argv = ["script.py"] + argv[2:]
+        try:
+            code = compile(src, "script.py", "exec")
+            exec(code, g)
+            return 0
+        except SystemExit as e:
+            if isinstance(e.code, int):
+                return e.code
+            if e.code:
+                print(e.code, file=sys.stderr)
+                return 1
+            return 0
+        except BaseException as e:
+            print(_format_user_traceback(e), file=sys.stderr)
+            return 1
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0
