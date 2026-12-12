@@ -31,11 +31,11 @@ detect_arch() {
   esac
 }
 
-echo "[1/4] Checking Chromium / Chrome & virtual display (Xvfb)..."
-if ! command -v Xvfb >/dev/null 2>&1; then
+echo "[1/4] Checking Linux Desktop (Xvfb, Openbox, Tint2, Terminal, Files) & Chrome..."
+if ! command -v Xvfb >/dev/null 2>&1 || ! command -v openbox >/dev/null 2>&1 || ! command -v xdotool >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq xvfb x11-utils fonts-liberation curl ca-certificates >/dev/null 2>&1 || true
+  apt-get install -y -qq xvfb openbox tint2 xfce4-terminal thunar x11-xserver-utils xdotool xclip ffmpeg x11vnc dbus-x11 adwaita-icon-theme fonts-liberation curl ca-certificates >/dev/null 2>&1 || true
 fi
 if ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1 && ! command -v google-chrome >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
@@ -115,6 +115,9 @@ Wants=network-online.target
 Type=simple
 ExecStart=/usr/local/bin/karpat-computer serve \
   --listen 127.0.0.1:7700 \
+  --mode desktop \
+  --width 1440 \
+  --height 900 \
   --token-file /etc/karpat-computer/token \
   --profile /var/lib/karpat-computer/profile \
   --allow-exec

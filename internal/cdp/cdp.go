@@ -148,6 +148,16 @@ func Start(cfg Config) (*Browser, error) {
 		}
 	}
 
+	winW, winH := cfg.Width, cfg.Height
+	if cfg.DisplayEnv != "" {
+		// Leave room for the 38px bottom taskbar so desktop icons & window list stay visible.
+		if winW > 24 {
+			winW -= 24
+		}
+		if winH > 54 {
+			winH -= 54
+		}
+	}
 	args := []string{
 		"--mute-audio",
 		"--no-first-run",
@@ -164,7 +174,7 @@ func Start(cfg Config) (*Browser, error) {
 		"--metrics-recording-only",
 		"--password-store=basic",
 		"--use-mock-keychain",
-		fmt.Sprintf("--window-size=%d,%d", cfg.Width, cfg.Height),
+		fmt.Sprintf("--window-size=%d,%d", winW, winH),
 		"--remote-debugging-address=127.0.0.1",
 		fmt.Sprintf("--remote-debugging-port=%d", port),
 		"--user-data-dir=" + cfg.ProfileDir,
@@ -173,7 +183,7 @@ func Start(cfg Config) (*Browser, error) {
 	if displayEnv == "" {
 		args = append([]string{"--headless=new", "--disable-gpu"}, args...)
 	} else {
-		args = append([]string{"--ozone-platform=x11", "--window-position=0,0", "--start-maximized"}, args...)
+		args = append([]string{"--ozone-platform=x11", "--window-position=12,8"}, args...)
 	}
 	if os.Geteuid() == 0 {
 		args = append([]string{"--no-sandbox"}, args...)
@@ -230,12 +240,14 @@ func Start(cfg Config) (*Browser, error) {
 			return nil, fmt.Errorf("%s failed: %w", domain, err)
 		}
 	}
-	_, _ = b.Call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
-		"width":             cfg.Width,
-		"height":            cfg.Height,
-		"deviceScaleFactor": 1,
-		"mobile":            false,
-	})
+	if cfg.DisplayEnv == "" {
+		_, _ = b.Call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
+			"width":             cfg.Width,
+			"height":            cfg.Height,
+			"deviceScaleFactor": 1,
+			"mobile":            false,
+		})
+	}
 	if cfg.BlockTracking {
 		b.EnableTrackingBlock(ctx)
 	}

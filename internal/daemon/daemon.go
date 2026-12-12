@@ -288,7 +288,26 @@ func (s *Server) handleView(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(viewerHTML)
 }
 
+func (s *Server) isDesktopRunning() bool {
+	return s.desktop != nil && s.desktop.Status().Running
+}
+
 func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
+	if s.isDesktopRunning() {
+		jpeg, _, _ := s.desktop.LatestFrame()
+		if len(jpeg) == 0 {
+			var err error
+			jpeg, err = s.desktop.CaptureFrame(r.Context(), 74)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(jpeg)
+		return
+	}
 	if s.browser == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "browser unavailable"})
 		return
@@ -308,9 +327,11 @@ func (s *Server) handleFrame(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleStream serves adaptive MJPEG only while viewers are connected (0% CPU when idle).
+// In Full Desktop mode, streams the entire X11 Linux desktop (tabs, Terminal, Files, any app!).
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
-	if s.browser == nil {
-		http.Error(w, "browser unavailable", http.StatusServiceUnavailable)
+	useDesktop := s.isDesktopRunning()
+	if !useDesktop && s.browser == nil {
+		http.Error(w, "display unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -319,8 +340,13 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.browser.ViewerAttach()
-	defer s.browser.ViewerDetach()
+	if useDesktop {
+		s.desktop.ViewerAttach()
+		defer s.desktop.ViewerDetach()
+	} else {
+		s.browser.ViewerAttach()
+		defer s.browser.ViewerDetach()
+	}
 
 	w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary=kcframe")
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
@@ -332,7 +358,16 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	defer keepalive.Stop()
 
 	for {
-		jpeg, ver, ch := s.browser.LatestFrame()
+		var (
+			jpeg []byte
+			ver  uint64
+			ch   <-chan struct{}
+		)
+		if useDesktop {
+			jpeg, ver, ch = s.desktop.LatestFrame()
+		} else {
+			jpeg, ver, ch = s.browser.LatestFrame()
+		}
 		if len(jpeg) > 0 && ver != lastVer {
 			lastVer = ver
 			if _, err := fmt.Fprintf(w, "--kcframe\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(jpeg)); err != nil {
@@ -373,7 +408,10 @@ func (s *Server) handleLog(w http.ResponseWriter, _ *http.Request) {
 	held, who, _ := s.hold.Snapshot()
 	vw, vh := 1280, 800
 	viewers := 0
-	if s.browser != nil {
+	if s.isDesktopRunning() {
+		vw, vh = s.desktop.Viewport()
+		viewers = s.desktop.ViewerCount()
+	} else if s.browser != nil {
 		vw, vh = s.browser.Viewport()
 		viewers = s.browser.ViewerCount()
 	}
@@ -968,7 +1006,14 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		return outcomeToResp(out)
 
 	case "shot":
-		jpeg, err := s.browser.CaptureFrame(ctx, 80)
+		var jpeg []byte
+		var err error
+		if s.isDesktopRunning() {
+			jpeg, err = s.desktop.CaptureFrame(ctx, 80)
+		}
+		if len(jpeg) == 0 && s.browser != nil {
+			jpeg, err = s.browser.CaptureFrame(ctx, 80)
+		}
 		if err != nil {
 			return CmdResponse{OK: false, Out: "error: " + err.Error()}
 		}
@@ -1191,8 +1236,64 @@ func (s *Server) handleInput(w http.ResponseWriter, r *http.Request) {
 	// Direct seamless human intervention: mouse, scroll, and keyboard ALWAYS work immediately
 	// with zero "Take Over" button friction. TouchHuman gives a 2.5s quiet grace window so the
 	// agent yields cleanly while the human is interacting.
-	if ev.Kind == "mousemove" || ev.Kind == "mousedown" || ev.Kind == "mouseup" || ev.Kind == "click" || ev.Kind == "wheel" || ev.Kind == "type" || ev.Kind == "key" {
+	if ev.Kind == "mousemove" || ev.Kind == "mousedown" || ev.Kind == "mouseup" || ev.Kind == "click" || ev.Kind == "wheel" || ev.Kind == "type" || ev.Kind == "paste_text" || ev.Kind == "key" {
 		s.hold.TouchHuman(2500 * time.Millisecond)
+	}
+
+	// In Full Desktop mode, route mouse/keyboard/scroll/paste to OS-level X11 (xdotool + xclip)
+	// so clicking Chrome tabs, dragging windows, Terminal, Files, and ANY Linux app all work natively!
+	if s.isDesktopRunning() {
+		switch ev.Kind {
+		case "mousemove":
+			_ = s.desktop.MouseMove(ctx, ev.X, ev.Y)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		case "mousedown":
+			_ = s.desktop.MouseDown(ctx, ev.X, ev.Y, ev.Button)
+			if s.recorder.Active() {
+				kf, _ := s.desktop.CaptureFrame(ctx, 68)
+				u := ""
+				if s.browser != nil {
+					u, _ = s.browser.PageInfo(ctx)
+				}
+				s.recorder.Record(skills.RawEvent{
+					Kind:        skills.StepClick,
+					URL:         u,
+					Label:       fmt.Sprintf("desktop (%d,%d)", int(ev.X), int(ev.Y)),
+					KeyframeJPG: kf,
+				})
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		case "mouseup":
+			_ = s.desktop.MouseUp(ctx, ev.X, ev.Y, ev.Button)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		case "click":
+			_ = s.desktop.MouseClick(ctx, ev.X, ev.Y, ev.Button, ev.ClickCount)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		case "wheel":
+			_ = s.desktop.Wheel(ctx, ev.X, ev.Y, ev.DeltaY)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		case "type":
+			_ = s.desktop.TypeText(ctx, ev.Text)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		case "paste_text":
+			_ = s.desktop.PasteTextClipboard(ctx, ev.Text)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		case "key":
+			_ = s.desktop.PressKey(ctx, ev.Key, ev.Modifiers)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		case "refresh_frame":
+			_, _ = s.desktop.CaptureFrame(ctx, 74)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
 	}
 
 	switch ev.Kind {
@@ -1273,7 +1374,7 @@ func (s *Server) handleInput(w http.ResponseWriter, r *http.Request) {
 			u, _ := s.browser.PageInfo(ctx)
 			s.recorder.Record(skills.RawEvent{Kind: skills.StepScroll, URL: u, Value: dir})
 		}
-	case "type":
+	case "type", "paste_text":
 		_, _ = s.browser.TypeText(ctx, ev.Text)
 		if s.recorder.Active() {
 			active := s.browser.InspectActiveElement(ctx)

@@ -82,12 +82,12 @@ func runServe(args []string) {
 	profileName := fs.String("profile-name", envOr("KC_PROFILE_NAME", "default"), "Named persistent browser profile fork (e.g. default, work, ads)")
 	dataDir := fs.String("data-dir", os.Getenv("KC_DATA_DIR"), "Persistent state directory (skills, vault.enc, policy.json, routines.json, workspace)")
 	workspaceDir := fs.String("workspace", os.Getenv("KC_WORKSPACE_DIR"), "Artifact library / workspace directory")
-	mode := fs.String("mode", envOr("KC_MODE", "browser"), "Runtime mode: browser (lightweight CDP) or desktop (Xvfb + XFCE/Openbox + x11vnc)")
-	display := fs.String("display", envOr("KC_DISPLAY", ":99"), "X11 display for --mode desktop")
-	vncPort := fs.Int("vnc-port", 5900, "Localhost x11vnc port for --mode desktop")
+	mode := fs.String("mode", envOr("KC_MODE", "auto"), "Runtime mode: auto (full desktop if Xvfb+xdotool installed, else browser), desktop, or browser")
+	display := fs.String("display", envOr("KC_DISPLAY", ":90"), "X11 display for desktop mode")
+	vncPort := fs.Int("vnc-port", 5900, "Localhost x11vnc port for desktop mode")
 	sessionName := fs.String("session", envOr("KC_SESSION", "default"), "Session name")
-	width := fs.Int("width", 1280, "Viewport width")
-	height := fs.Int("height", 800, "Viewport height")
+	width := fs.Int("width", 1440, "Desktop / viewport width")
+	height := fs.Int("height", 900, "Desktop / viewport height")
 	holdWait := fs.Int("hold-wait", 60, "Seconds agent waits when human clicks Take Over or Approval Gate")
 	allowExec := fs.Bool("allow-exec", os.Getenv("KC_ALLOW_EXEC") == "true", "Allow shell exec tool on VPS")
 	allowTracking := fs.Bool("allow-tracking", os.Getenv("KC_ALLOW_TRACKING") == "true", "Disable ad-pixel tracking blocker")
@@ -114,7 +114,8 @@ func runServe(args []string) {
 
 	var deskMgr *desktop.Manager
 	displayEnv := ""
-	if strings.EqualFold(*mode, "desktop") {
+	wantDesktop := strings.EqualFold(*mode, "desktop") || (strings.EqualFold(*mode, "auto") && desktop.HasDesktopBinaries())
+	if wantDesktop {
 		deskMgr = desktop.New(desktop.Config{
 			Enabled: true,
 			Display: *display,

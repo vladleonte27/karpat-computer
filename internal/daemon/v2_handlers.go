@@ -607,7 +607,19 @@ func (s *Server) handlePasteImage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	msg := fmt.Sprintf("Saved %s (%d KB) to Files", relPath, max(1, len(raw)/1024))
-	if s.browser != nil {
+	if s.isDesktopRunning() {
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		if err := s.desktop.PasteImageClipboard(ctx, req.Mime, raw); err == nil {
+			msg = fmt.Sprintf("Pasted %s (%d KB) via X11 clipboard & saved to Files", baseName, max(1, len(raw)/1024))
+			s.recordAction("human.paste_image", msg, nil, "", "", "", "")
+		} else if s.browser != nil {
+			if out, berr := s.browser.PasteImage(ctx, baseName, req.Mime, raw, absPath); berr == nil {
+				msg = out.Summary
+				s.recordAction("human.paste_image", out.Summary, nil, out.URL, out.Title, "", "")
+			}
+		}
+	} else if s.browser != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
 		out, err := s.browser.PasteImage(ctx, baseName, req.Mime, raw, absPath)
