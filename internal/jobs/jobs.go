@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -108,7 +107,7 @@ func (m *Manager) Start(command, workdir string, timeout time.Duration) (Info, e
 		c.Dir = workdir
 	}
 	// Put job in its own process group so Kill terminates child processes cleanly.
-	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setProcGroup(c)
 	rb := &ringBuf{}
 	c.Stdout = rb
 	c.Stderr = rb
@@ -198,12 +197,7 @@ func (m *Manager) Kill(id string) (Info, error) {
 	if j.status == "running" {
 		j.status = "killed"
 		j.exitCode = -1
-		if j.cmd != nil && j.cmd.Process != nil {
-			_ = syscall.Kill(-j.cmd.Process.Pid, syscall.SIGTERM)
-			time.AfterFunc(1500*time.Millisecond, func() {
-				_ = syscall.Kill(-j.cmd.Process.Pid, syscall.SIGKILL)
-			})
-		}
+		killProcGroup(j.cmd)
 		j.cancel()
 	}
 	j.mu.Unlock()
