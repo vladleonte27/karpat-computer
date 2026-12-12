@@ -367,7 +367,6 @@ func chromeArgs(cfg Config, displayEnv string, port int, root bool) []string {
 		"--no-default-browser-check",
 		"--disable-background-networking",
 		"--disable-background-timer-throttling",
-		"--disable-blink-features=AutomationControlled",
 		"--disable-features=AutomationControlled,CalculateNativeWinOcclusion,Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions",
 		"--disable-breakpad",
 		"--disable-crash-reporter",

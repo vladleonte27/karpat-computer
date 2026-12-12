@@ -253,10 +253,12 @@
   body.desktop-mode #toast { background: #eef0f4; color: #0e1015; }
   body.desktop-mode .act { border-bottom-color: rgba(255,255,255,0.06); }
 
-  /* Embedded inside OpenCode Desktop / IDE side panel (?embed=1) */
-  body.embed-mode header { height: 34px; padding: 0 8px; gap: 6px; }
-  body.embed-mode .brand span:not(.dot):not(.meta-chip) { display: none; }
-  body.embed-mode #stage { padding: 0; }
+  /* Embedded inside OpenCode Desktop / IDE side panel (?embed=1): always single-row micro-bar */
+  body.embed-mode header { height: 34px !important; flex-wrap: nowrap !important; padding: 0 8px !important; gap: 6px !important; }
+  body.embed-mode .brand span:not(.dot) { display: none !important; }
+  body.embed-mode .bar-dock { order: 0 !important; flex-basis: auto !important; justify-content: center !important; }
+  body.embed-mode .bar-dock .dock-btn { padding: 0 7px; font-size: 11px; }
+  body.embed-mode #stage { padding: 0 !important; }
   body.embed-mode #frameShell { border-radius: 0; border: none; box-shadow: none; }
   body.embed-mode #connectBtn { display: none; }
 

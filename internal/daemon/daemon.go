@@ -232,8 +232,8 @@ func (s *Server) extractToken(r *http.Request) string {
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		// Allow embedding in local AI harness apps (OpenCode Desktop, VS Code, Electron) on loopback.
-		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:* file: app: opencode: vscode-webview:;")
+		// Allow embedding in local AI harness apps (OpenCode Desktop oc://renderer, VS Code, Electron, Tauri) on loopback.
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:* oc: opencode: file: app: tauri: vscode-webview:;")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		if !s.checkToken(s.extractToken(r)) {
 			// Allow one-step browser handoff via /view?t=<token> -> sets HttpOnly cookie and strips token from URL!

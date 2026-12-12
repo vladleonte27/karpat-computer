@@ -1,8 +1,10 @@
 "use strict";
 
 // Native OpenCode Desktop (v2.2+) GUI plugin for Karpat Agent Computer.
-// Embeds the live interactive VPS Linux desktop directly in an OpenCode side panel,
-// adds a 1-click titlebar toggle button, and registers the /computer slash command.
+// - Inside an active session: docks natively in OpenCode's right side panel.
+// - On Home / Draft screens (or narrow layouts): slides open a sleek resizable
+//   right-docked split drawer directly inside OpenCode Desktop so clicking
+//   "Computer" in the titlebar ALWAYS opens the live VPS desktop immediately.
 const gui = require("@opencode/plugin/gui");
 
 const Plugin = gui.Plugin;
@@ -67,6 +69,83 @@ function createComputerView(viewerURL, baseURL) {
   return root;
 }
 
+// Resizable right-docked overlay inside OpenCode Desktop (used on Home/Draft screens
+// or whenever OpenCode's native session side panel isn't available yet).
+function createDockOverlay(viewerURL, baseURL, onVisibilityChange) {
+  const HOST_ID = "karpat-computer-opencode-dock";
+  const old = document.getElementById(HOST_ID);
+  if (old) old.remove();
+
+  let open = false;
+  let widthPx = Math.min(920, Math.max(540, Math.round(window.innerWidth * 0.54)));
+
+  const wrap = document.createElement("div");
+  wrap.id = HOST_ID;
+  wrap.style.cssText =
+    "display:none;position:fixed;top:38px;right:0;bottom:0;z-index:9500;" +
+    "width:" + widthPx + "px;max-width:92vw;min-width:380px;" +
+    "background:#0b0d11;border-left:1px solid rgba(255,255,255,0.12);" +
+    "box-shadow:-16px 0 48px rgba(0,0,0,0.55);flex-direction:column;";
+
+  // Drag handle on left edge
+  const handle = document.createElement("div");
+  handle.title = "Drag to resize Karpat Computer";
+  handle.style.cssText =
+    "position:absolute;left:-4px;top:0;bottom:0;width:8px;cursor:ew-resize;z-index:2;";
+  let dragging = false;
+  handle.addEventListener("mousedown", function (e) {
+    e.preventDefault();
+    dragging = true;
+    wrap.style.pointerEvents = "none";
+    document.body.style.cursor = "ew-resize";
+  });
+  window.addEventListener("mousemove", function (e) {
+    if (!dragging) return;
+    widthPx = Math.min(Math.round(window.innerWidth * 0.92), Math.max(380, window.innerWidth - e.clientX));
+    wrap.style.width = widthPx + "px";
+  });
+  window.addEventListener("mouseup", function () {
+    if (!dragging) return;
+    dragging = false;
+    wrap.style.pointerEvents = "";
+    document.body.style.cursor = "";
+  });
+
+  // Compact native close button floating in the top-right corner of the drawer
+  const closeBtn = document.createElement("button");
+  closeBtn.textContent = "×";
+  closeBtn.title = "Hide Karpat Computer (Ctrl+Alt+K)";
+  closeBtn.style.cssText =
+    "position:absolute;top:5px;right:72px;z-index:5;width:24px;height:24px;border-radius:6px;" +
+    "border:1px solid rgba(255,255,255,0.12);background:#1b1f27;color:#eef0f4;" +
+    "font:15px/1 sans-serif;cursor:pointer;display:flex;align-items:center;justify-content:center;";
+  closeBtn.onclick = function () {
+    setOpen(false);
+  };
+
+  let contentMounted = false;
+  function setOpen(next) {
+    open = !!next;
+    if (open && !contentMounted) {
+      contentMounted = true;
+      wrap.appendChild(createComputerView(viewerURL, baseURL));
+    }
+    wrap.style.display = open ? "flex" : "none";
+    if (typeof onVisibilityChange === "function") onVisibilityChange(open);
+  }
+
+  wrap.appendChild(handle);
+  wrap.appendChild(closeBtn);
+  document.body.appendChild(wrap);
+
+  return {
+    isOpen: function () { return open; },
+    setOpen: setOpen,
+    toggle: function () { setOpen(!open); },
+    destroy: function () { wrap.remove(); },
+  };
+}
+
 module.exports = Plugin.define({
   icons: {
     computer: KARPAT_ICON_SVG,
@@ -87,22 +166,79 @@ module.exports = Plugin.define({
     const panelKey = ctx.id + ":main";
     const iconName = (ctx.icons && ctx.icons.computer) || "layout-right";
 
+    const dockOverlay = createDockOverlay(viewerURL, baseURL);
+    if (ctx.signal && typeof ctx.signal.addEventListener === "function") {
+      ctx.signal.addEventListener("abort", function () {
+        dockOverlay.destroy();
+      });
+    }
+
     function currentSession() {
-      return ctx.sessions && typeof ctx.sessions.current === "function" ? ctx.sessions.current() : null;
+      try {
+        if (ctx.sessions && typeof ctx.sessions.current === "function") {
+          const s = ctx.sessions.current();
+          if (s) return s;
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    function isLiveSession(s) {
+      if (!s || !s.id || !s.location) return false;
+      try {
+        if (s.pending) return false;
+      } catch (_) {}
+      // Draft tabs in OpenCode before the first message don't have a real side-panel route yet.
+      if (typeof s.key === "string" && s.key.indexOf("draft") !== -1) return false;
+      return true;
     }
 
     function togglePanel() {
-      const s = currentSession();
-      if (!s || !ctx.layout) return;
-      const st = typeof ctx.layout.state === "function" ? ctx.layout.state(panelKey, s) : "";
-      const sideOpen = ctx.layout.side && typeof ctx.layout.side.opened === "function" && ctx.layout.side.opened(s);
-      if ((st === "active" || st === "visible") && sideOpen) {
-        if (typeof ctx.layout.side.toggle === "function") ctx.layout.side.toggle(s);
+      // If fallback dock overlay is currently open, close it cleanly.
+      if (dockOverlay.isOpen()) {
+        dockOverlay.setOpen(false);
         return;
       }
-      if (typeof ctx.layout.open === "function") {
-        ctx.layout.open(panelKey, s, { tab: "select" });
+
+      const s = currentSession();
+      if (isLiveSession(s) && ctx.layout && (typeof ctx.layout.ready !== "function" || ctx.layout.ready())) {
+        try {
+          const st = typeof ctx.layout.state === "function" ? ctx.layout.state(panelKey, s) : "closed";
+          if (st === "visible") {
+            if (typeof ctx.layout.hide === "function") {
+              ctx.layout.hide(panelKey, s);
+              return;
+            }
+            if (ctx.layout.side && typeof ctx.layout.side.toggle === "function") {
+              ctx.layout.side.toggle(s);
+              return;
+            }
+          }
+          if (typeof ctx.layout.open === "function") {
+            ctx.layout.open(panelKey, s, { tab: "select" });
+          } else if (typeof ctx.layout.toggle === "function") {
+            ctx.layout.toggle(panelKey, s);
+          }
+          // Verify native side panel actually opened and rendered; if not (e.g. new/draft
+          // session before first message or narrow window), open our docked drawer immediately.
+          setTimeout(function () {
+            try {
+              const nowVisible =
+                typeof ctx.layout.state === "function" && ctx.layout.state(panelKey, s) === "visible";
+              if (!nowVisible) {
+                dockOverlay.setOpen(true);
+              }
+            } catch (_) {
+              dockOverlay.setOpen(true);
+            }
+          }, 120);
+          return;
+        } catch (_) {}
       }
+
+      // On Home / New Session / Draft screen (before starting a conversation):
+      // immediately open the resizable right-docked Karpat Computer drawer!
+      dockOverlay.setOpen(true);
     }
 
     const tabItem = {
@@ -155,7 +291,7 @@ module.exports = Plugin.define({
         return {
           id: "computer",
           label: "Computer",
-          title: "Toggle Karpat Computer live VPS desktop",
+          title: "Toggle Karpat Computer live VPS desktop (Ctrl+Alt+K)",
           icon: iconName,
           run: togglePanel,
         };
@@ -172,7 +308,7 @@ module.exports = Plugin.define({
           slash: { name: "computer" },
           bind: "ctrl+alt+k",
           editable: true,
-          enabled: !!currentSession(),
+          enabled: true,
           run: togglePanel,
         };
       });
