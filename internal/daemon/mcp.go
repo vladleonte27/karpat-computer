@@ -29,13 +29,61 @@ type mcpError struct {
 func MCPTools() []map[string]any {
 	return []map[string]any{
 		{
+			"name":        "computer_observe",
+			"description": "FASTEST way to inspect the computer (accessibility-first, Vercel agent-browser style): returns compact interactive element refs (e1, e2, ...) + desktop window list in ~15ms with zero screenshot overhead. Automatically falls back to a JPEG screenshot ONLY on edge cases (sparse accessibility <3 refs such as Canvas/WebGL/PDF, or when a native non-browser Linux app is focused).",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"interactive":         map[string]any{"type": "boolean", "description": "Interactive controls only (default true)"},
+					"fallback_screenshot": map[string]any{"type": "boolean", "description": "Auto-attach screenshot fallback when AX tree is sparse or non-browser window is focused (default true)"},
+					"include_image":       map[string]any{"type": "boolean", "description": "Allow inline JPEG image on fallback (default true; set false for text-only LLMs)"},
+				},
+			},
+		},
+		{
+			"name":        "computer_do",
+			"description": "Execute up to 20 chained browser/desktop actions in ONE fast tool call (cuts LLM round-trips dramatically). Stops immediately on any error or STOP safety gate (auth/2FA/CAPTCHA/payment), and appends a fresh accessibility observe snapshot at the end.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"steps"},
+				"properties": map[string]any{
+					"steps": map[string]any{
+						"type":        "array",
+						"description": "Ordered actions, e.g. [{cmd:'open', url:'https://...'}, {cmd:'fill', ref:'e3', text:'hello', enter:true}, {cmd:'wait', text:'Done'}]",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"cmd":   map[string]any{"type": "string", "description": "open|click|dblclick|rclick|fill|type|press|scroll|wait|select|hover|back|forward|tab_new|tab_switch|tab_close|click_xy|drag|desktop_launch"},
+								"args":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+								"url":   map[string]any{"type": "string"},
+								"ref":   map[string]any{"type": "string"},
+								"text":  map[string]any{"type": "string"},
+								"key":   map[string]any{"type": "string"},
+								"tab":   map[string]any{"type": "string"},
+								"enter": map[string]any{"type": "boolean"},
+							},
+						},
+					},
+					"observe":       map[string]any{"type": "boolean", "description": "Append fresh accessibility observe snapshot after steps (default true)"},
+					"include_image": map[string]any{"type": "boolean", "description": "Allow inline screenshot fallback if AX is sparse (default true; set false for text-only LLMs)"},
+				},
+			},
+		},
+		{
+			"name":        "desktop_windows",
+			"description": "List open Linux desktop windows (Chrome, Terminal, Files, etc.) and which window currently has focus.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
 			"name":        "computer_open",
-			"description": "Navigate the VPS browser to a URL and wait for page load. Always run computer_snapshot next to get fresh element refs.",
+			"description": "Navigate the VPS browser to a URL and wait for page load. Pass snapshot=true to immediately get fresh element refs in the same tool call.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"url"},
 				"properties": map[string]any{
-					"url": map[string]any{"type": "string", "description": "Destination URL (e.g. https://example.com)"},
+					"url":           map[string]any{"type": "string", "description": "Destination URL (e.g. https://example.com)"},
+					"snapshot":      map[string]any{"type": "boolean", "description": "Return fresh accessibility snapshot inline in the same call (saves a round-trip)"},
+					"include_image": map[string]any{"type": "boolean", "description": "Allow screenshot fallback if snapshot=true and AX is sparse (set false for text-only models)"},
 				},
 			},
 		},
@@ -51,26 +99,30 @@ func MCPTools() []map[string]any {
 		},
 		{
 			"name":        "computer_click",
-			"description": "Click an element ref from the latest computer_snapshot (e.g. e4). Returns what changed on the page.",
+			"description": "Click an element ref (e4 or @e4) from the latest snapshot. Pass snapshot=true to return updated refs inline in 1 call.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"ref"},
 				"properties": map[string]any{
-					"ref":    map[string]any{"type": "string", "description": "Element ref from latest snapshot (e.g. e12)"},
-					"button": map[string]any{"type": "string", "enum": []string{"left", "right", "double"}},
+					"ref":           map[string]any{"type": "string", "description": "Element ref from latest snapshot (e.g. e12 or @e12)"},
+					"button":        map[string]any{"type": "string", "enum": []string{"left", "right", "double"}},
+					"snapshot":      map[string]any{"type": "boolean", "description": "Return updated accessibility snapshot inline"},
+					"include_image": map[string]any{"type": "boolean"},
 				},
 			},
 		},
 		{
 			"name":        "computer_fill",
-			"description": "Clear and type text into an input ref from the latest computer_snapshot. NEVER type user passwords or 2FA codes — ask the human to click Take Over instead.",
+			"description": "Clear and type text into an input ref (e4 or @e4). NEVER type user passwords or 2FA codes. Pass snapshot=true for updated refs in 1 call.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"ref", "text"},
 				"properties": map[string]any{
-					"ref":   map[string]any{"type": "string"},
-					"text":  map[string]any{"type": "string"},
-					"enter": map[string]any{"type": "boolean", "description": "Press Enter after filling"},
+					"ref":           map[string]any{"type": "string"},
+					"text":          map[string]any{"type": "string"},
+					"enter":         map[string]any{"type": "boolean", "description": "Press Enter after filling"},
+					"snapshot":      map[string]any{"type": "boolean", "description": "Return updated accessibility snapshot inline"},
+					"include_image": map[string]any{"type": "boolean"},
 				},
 			},
 		},
@@ -526,9 +578,41 @@ func mapMCPToolToCmd(name string, args map[string]any) (CmdRequest, bool) {
 		}
 		return ""
 	}
+	optsFromArgs := func(extra map[string]any) map[string]any {
+		o := map[string]any{}
+		for k, v := range extra {
+			o[k] = v
+		}
+		if b, ok := args["snapshot"].(bool); ok {
+			o["snapshot"] = b
+		}
+		if b, ok := args["include_image"].(bool); ok {
+			o["include_image"] = b
+		}
+		return o
+	}
 	switch name {
+	case "computer_observe":
+		o := map[string]any{}
+		for _, k := range []string{"interactive", "fallback_screenshot", "include_image"} {
+			if b, ok := args[k].(bool); ok {
+				o[k] = b
+			}
+		}
+		return CmdRequest{Cmd: "observe", Opts: o}, true
+	case "computer_do":
+		o := map[string]any{"steps": args["steps"]}
+		if b, ok := args["observe"].(bool); ok {
+			o["observe"] = b
+		}
+		if b, ok := args["include_image"].(bool); ok {
+			o["include_image"] = b
+		}
+		return CmdRequest{Cmd: "do", Opts: o}, true
+	case "desktop_windows":
+		return CmdRequest{Cmd: "desktop_windows"}, true
 	case "computer_open":
-		return CmdRequest{Cmd: "open", Args: []string{str("url")}}, true
+		return CmdRequest{Cmd: "open", Args: []string{str("url")}, Opts: optsFromArgs(nil)}, true
 	case "computer_snapshot":
 		inter := true
 		if b, ok := args["interactive"].(bool); ok {
@@ -543,12 +627,12 @@ func mapMCPToolToCmd(name string, args map[string]any) (CmdRequest, bool) {
 		case "double":
 			cmd = "dblclick"
 		}
-		return CmdRequest{Cmd: cmd, Args: []string{str("ref")}}, true
+		return CmdRequest{Cmd: cmd, Args: []string{str("ref")}, Opts: optsFromArgs(nil)}, true
 	case "computer_fill":
 		enter, _ := args["enter"].(bool)
-		return CmdRequest{Cmd: "fill", Args: []string{str("ref"), str("text")}, Opts: map[string]any{"enter": enter}}, true
+		return CmdRequest{Cmd: "fill", Args: []string{str("ref"), str("text")}, Opts: optsFromArgs(map[string]any{"enter": enter})}, true
 	case "computer_press":
-		return CmdRequest{Cmd: "press", Args: []string{str("key")}}, true
+		return CmdRequest{Cmd: "press", Args: []string{str("key")}, Opts: optsFromArgs(nil)}, true
 	case "computer_scroll":
 		dir := str("direction")
 		if dir == "" {

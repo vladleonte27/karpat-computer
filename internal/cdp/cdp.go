@@ -994,6 +994,8 @@ func (b *Browser) Snapshot(ctx context.Context, interactive bool, maxLines int) 
 }
 
 func (b *Browser) resolveRefBox(ctx context.Context, ref string) (snap.RefEntry, Box, error) {
+	// Accept both Ghost ("e4") and Vercel agent-browser ("@e4") ref syntax seamlessly.
+	ref = strings.TrimPrefix(strings.TrimSpace(ref), "@")
 	b.stateMu.Lock()
 	entry, ok := b.refs[ref]
 	b.stateMu.Unlock()

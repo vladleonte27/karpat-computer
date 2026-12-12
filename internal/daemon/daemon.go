@@ -229,12 +229,38 @@ func (s *Server) extractToken(r *http.Request) string {
 	return ""
 }
 
+func applyLocalCORS(w http.ResponseWriter, r *http.Request) {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return
+	}
+	if origin == "oc://renderer" ||
+		strings.HasPrefix(origin, "http://127.0.0.1:") ||
+		strings.HasPrefix(origin, "http://localhost:") ||
+		strings.HasPrefix(origin, "https://127.0.0.1:") ||
+		strings.HasPrefix(origin, "https://localhost:") ||
+		strings.HasPrefix(origin, "opencode:") ||
+		strings.HasPrefix(origin, "app:") ||
+		strings.HasPrefix(origin, "tauri:") {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Vary", "Origin")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, X-Karpat-Token, Content-Type, Mcp-Session-Id")
+		w.Header().Set("Access-Control-Max-Age", "3600")
+	}
+}
+
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		// Allow embedding in local AI harness apps (OpenCode Desktop oc://renderer, VS Code, Electron, Tauri) on loopback.
+		// Allow embedding and direct native DOM fetch from local AI harness apps (OpenCode Desktop oc://renderer, VS Code, Electron, Tauri) on loopback.
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:* oc: opencode: file: app: tauri: vscode-webview:;")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		applyLocalCORS(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if !s.checkToken(s.extractToken(r)) {
 			// Allow one-step browser handoff via /view?t=<token> -> sets HttpOnly cookie and strips token from URL!
 			if r.URL.Path == "/view" {
@@ -703,6 +729,7 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 	}
 
 	resp := s.dispatchLocked(ctx, cmd, args, opts)
+	resp = s.maybeAppendSnapshot(ctx, resp, opts)
 	if waited > 250*time.Millisecond && resp.OK {
 		resp.Out = fmt.Sprintf("(waited %.0fs: human had control, then handed back; re-snapshot before reusing old refs)\n%s", waited.Seconds(), resp.Out)
 	}
@@ -845,6 +872,27 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 			return CmdResponse{OK: false, Out: "error: " + err.Error()}
 		}
 		return CmdResponse{OK: true, Out: "launched " + strings.Join(args, " ")}
+	case "desktop_windows":
+		if !s.isDesktopRunning() {
+			return CmdResponse{OK: true, Out: "(desktop mode not active; browser-only mode)", Data: map[string]any{"windows": []any{}}}
+		}
+		wins := s.desktop.ListWindows(ctx)
+		var lines []string
+		for _, w := range wins {
+			mark := " "
+			if w.Active {
+				mark = "*"
+			}
+			lines = append(lines, fmt.Sprintf("%s [%s] %s (%s)", mark, w.Class, w.Title, w.ID))
+		}
+		if len(lines) == 0 {
+			lines = []string{"(no open desktop windows)"}
+		}
+		return CmdResponse{OK: true, Out: strings.Join(lines, "\n"), Data: map[string]any{"windows": wins}}
+	case "observe":
+		return s.execObserve(ctx, opts)
+	case "do":
+		return s.execBatchDo(ctx, opts)
 	}
 	if s.browser == nil {
 		return CmdResponse{OK: false, Out: "error: browser backend not initialized"}

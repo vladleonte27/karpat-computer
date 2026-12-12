@@ -1,10 +1,9 @@
 "use strict";
 
 // Native OpenCode Desktop (v2.2+) GUI plugin for Karpat Agent Computer.
-// - Inside an active session: docks natively in OpenCode's right side panel.
-// - On Home / Draft screens (or narrow layouts): slides open a sleek resizable
-//   right-docked split drawer directly inside OpenCode Desktop so clicking
-//   "Computer" in the titlebar ALWAYS opens the live VPS desktop immediately.
+// Renders the live Linux desktop directly as native DOM inside OpenCode Desktop
+// (NO iframe -> zero white-screen CSP/mixed-content issues, native dark styling,
+// direct mouse/keyboard/Ctrl+V image & text paste, ultra-minimal chrome).
 const gui = require("@opencode/plugin/gui");
 
 const Plugin = gui.Plugin;
@@ -19,62 +18,389 @@ const KARPAT_ICON_SVG =
   '<circle cx="12" cy="14.5" r="1.4" fill="currentColor"/>' +
   "</svg>";
 
-function buildViewerURL(opts) {
-  const base = String((opts && opts.url) || "http://127.0.0.1:7700").replace(/\/+$/, "");
-  const tok = String((opts && opts.token) || "").trim();
-  if (tok) {
-    return base + "/view?embed=1&t=" + encodeURIComponent(tok);
-  }
-  return base + "/view?embed=1";
-}
-
-function createComputerView(viewerURL, baseURL) {
+function createNativeComputerView(baseURL, token, onCloseOptional) {
   const root = document.createElement("div");
   root.style.cssText =
-    "display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:#0b0d11;position:relative;overflow:hidden;";
+    "display:flex;flex-direction:column;width:100%;height:100%;min-height:0;" +
+    "background:#0c0d10;color:#eef0f4;position:relative;overflow:hidden;" +
+    "font:12px/1.4 -apple-system,BlinkMacSystemFont,Inter,sans-serif;user-select:none;";
 
-  const frame = document.createElement("iframe");
-  frame.src = viewerURL;
-  frame.title = "Karpat Computer";
-  frame.allow = "clipboard-read; clipboard-write; fullscreen";
-  frame.style.cssText = "flex:1;width:100%;height:100%;border:0;display:block;background:#0b0d11;";
+  function authHeaders(extra) {
+    const h = Object.assign({}, extra || {});
+    if (token) h["X-Karpat-Token"] = token;
+    return h;
+  }
+  function withTok(path) {
+    const u = baseURL + path;
+    if (!token) return u;
+    return u + (u.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(token);
+  }
+  async function api(path, method, body) {
+    const opts = { method: method || "GET", headers: authHeaders() };
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const r = await fetch(baseURL + path, opts);
+    return r.json();
+  }
 
-  const fallback = document.createElement("div");
-  fallback.style.cssText =
-    "display:none;position:absolute;inset:0;align-items:center;justify-content:center;flex-direction:column;gap:10px;" +
-    "padding:24px;text-align:center;background:#0b0d11;color:#d1d5db;font:13px/1.5 -apple-system,Inter,sans-serif;";
-  fallback.innerHTML =
-    '<div style="font-weight:600;font-size:14px;color:#fff;">Karpat Computer offline</div>' +
-    '<div style="color:#8b92a2;max-width:320px;">Check that your SSH tunnel or daemon is running at <code>' +
-    baseURL.replace(/[<>&"]/g, "") +
-    "</code>.</div>";
+  // Ultra-minimal hairline top bar (34px, zero Chrome/Terminal/Files/Paste clutter)
+  const bar = document.createElement("div");
+  bar.style.cssText =
+    "height:34px;padding:0 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;" +
+    "background:#111318;border-bottom:1px solid rgba(255,255,255,0.07);flex-shrink:0;";
 
-  const retryBtn = document.createElement("button");
-  retryBtn.textContent = "Reconnect";
-  retryBtn.style.cssText =
-    "margin-top:4px;padding:6px 14px;border-radius:999px;border:1px solid rgba(255,255,255,0.16);" +
-    "background:#1b1f27;color:#eef0f4;font-size:12px;font-weight:500;cursor:pointer;";
-  retryBtn.onclick = function () {
-    fallback.style.display = "none";
-    frame.src = viewerURL + (viewerURL.includes("?") ? "&" : "?") + "r=" + Date.now();
+  const left = document.createElement("div");
+  left.style.cssText = "display:flex;align-items:center;gap:7px;min-width:0;";
+  const dot = document.createElement("span");
+  dot.style.cssText = "width:7px;height:7px;border-radius:50%;background:#525866;flex-shrink:0;transition:background .2s;";
+  const meta = document.createElement("span");
+  meta.textContent = "Connecting…";
+  meta.style.cssText = "font-size:11.5px;color:#8e95a3;font-variant-numeric:tabular-nums;white-space:nowrap;";
+  left.appendChild(dot);
+  left.appendChild(meta);
+
+  const right = document.createElement("div");
+  right.style.cssText = "display:flex;align-items:center;gap:5px;flex-shrink:0;";
+
+  function mkBtn(html, title) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.title = title;
+    b.innerHTML = html;
+    b.style.cssText =
+      "display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:6px;" +
+      "border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.04);color:#d7dbe3;" +
+      "font:500 11.5px/1 -apple-system,Inter,sans-serif;cursor:pointer;transition:background .12s,border-color .12s;";
+    b.onmouseenter = function () { b.style.background = "rgba(255,255,255,0.1)"; };
+    b.onmouseleave = function () { b.style.background = "rgba(255,255,255,0.04)"; };
+    return b;
+  }
+
+  const teachBtn = mkBtn(
+    '<span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span><span>Teach</span>',
+    "Record a reusable skill by demonstrating on screen"
+  );
+  const capBtn = mkBtn(
+    '<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h1.3l.9-1.2h3.6l.9 1.2H12a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-6Z" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8.5" r="2.1" stroke="currentColor" stroke-width="1.4"/></svg>',
+    "Save screenshot to Files"
+  );
+  const pauseBtn = mkBtn(
+    '<svg width="12" height="12" viewBox="0 0 16 16" fill="none"><rect x="4" y="3" width="2.5" height="10" rx="1" fill="currentColor"/><rect x="9.5" y="3" width="2.5" height="10" rx="1" fill="currentColor"/></svg>',
+    "Pause or resume agent (clicking/typing on screen always works directly)"
+  );
+
+  right.appendChild(teachBtn);
+  right.appendChild(capBtn);
+  right.appendChild(pauseBtn);
+  if (typeof onCloseOptional === "function") {
+    const closeBtn = mkBtn("×", "Hide Karpat Computer (Ctrl+Alt+K)");
+    closeBtn.style.fontSize = "14px";
+    closeBtn.onclick = onCloseOptional;
+    right.appendChild(closeBtn);
+  }
+  bar.appendChild(left);
+  bar.appendChild(right);
+
+  // Full-bleed live computer canvas stage
+  const stage = document.createElement("div");
+  stage.tabIndex = 0;
+  stage.style.cssText =
+    "flex:1;min-height:0;display:flex;align-items:center;justify-content:center;" +
+    "background:#090a0d;position:relative;outline:none;overflow:hidden;padding:4px;";
+
+  const wrap = document.createElement("div");
+  wrap.style.cssText =
+    "position:relative;display:flex;align-items:center;justify-content:center;" +
+    "max-width:100%;max-height:100%;border-radius:7px;overflow:hidden;" +
+    "box-shadow:0 12px 36px rgba(0,0,0,0.55);border:1px solid rgba(255,255,255,0.08);";
+
+  const img = document.createElement("img");
+  img.alt = "Karpat Computer";
+  img.draggable = false;
+  img.style.cssText =
+    "display:block;max-width:100%;max-height:100%;width:auto;height:auto;" +
+    "background:#0c0d10;cursor:default;user-select:none;";
+
+  const dropOv = document.createElement("div");
+  dropOv.style.cssText =
+    "display:none;position:absolute;inset:6px;z-index:8;border-radius:8px;" +
+    "border:1.5px dashed rgba(255,255,255,0.35);background:rgba(12,14,18,0.86);" +
+    "backdrop-filter:blur(6px);align-items:center;justify-content:center;flex-direction:column;gap:4px;" +
+    "color:#fff;font-weight:600;font-size:13px;";
+  dropOv.innerHTML = 'Drop image to paste into computer<span style="font-size:11px;font-weight:400;color:#9aa2b1;">Click screen + Ctrl+V also pastes text or images</span>';
+
+  const toastEl = document.createElement("div");
+  toastEl.style.cssText =
+    "position:absolute;bottom:14px;left:50%;transform:translateX(-50%) translateY(8px);" +
+    "background:rgba(241,243,247,0.96);color:#0e1015;padding:5px 12px;border-radius:999px;" +
+    "font-size:11.5px;font-weight:500;opacity:0;pointer-events:none;transition:opacity .15s,transform .15s;z-index:20;";
+  let toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.style.opacity = "1";
+    toastEl.style.transform = "translateX(-50%) translateY(0)";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.style.opacity = "0";
+      toastEl.style.transform = "translateX(-50%) translateY(8px)";
+    }, 2000);
+  }
+
+  wrap.appendChild(img);
+  wrap.appendChild(dropOv);
+  stage.appendChild(wrap);
+  stage.appendChild(toastEl);
+  root.appendChild(bar);
+  root.appendChild(stage);
+
+  // Fit live image cleanly into the stage while preserving native 1440x900 aspect
+  let vw = 1440, vh = 900, teaching = false, humanHeld = false;
+  function fit() {
+    const sw = Math.max(80, stage.clientWidth - 10);
+    const sh = Math.max(60, stage.clientHeight - 10);
+    img.style.maxWidth = sw + "px";
+    img.style.maxHeight = sh + "px";
+  }
+  const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(fit) : null;
+  if (ro) ro.observe(stage);
+
+  // Instant first paint (/frame.jpg) -> live 20fps MJPEG stream (/stream)
+  let alive = true;
+  let retryTimer = null;
+  function connectStream() {
+    if (!alive) return;
+    img.onload = function () {
+      dot.style.background = "#22c55e";
+      fit();
+      if (img.src.indexOf("/frame.jpg") !== -1) {
+        img.onload = function () { dot.style.background = "#22c55e"; };
+        img.src = withTok("/stream?r=" + Date.now());
+      }
+    };
+    img.onerror = function () {
+      dot.style.background = "#ef4444";
+      meta.textContent = "Offline — retrying…";
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(connectStream, 1800);
+    };
+    img.src = withTok("/frame.jpg?r=" + Date.now());
+  }
+  connectStream();
+
+  // Lightweight state sync
+  async function pollState() {
+    if (!alive) return;
+    try {
+      const d = await api("/log");
+      if (!d || !d.ok) return;
+      if (d.vw && d.vh) { vw = d.vw; vh = d.vh; }
+      dot.style.background = "#22c55e";
+      meta.textContent = (d.desktop && d.desktop.running ? "Desktop" : "Browser") + " · " + (d.rss_mb || 0) + " MB";
+      humanHeld = !!d.held;
+      teaching = !!(d.recording && d.recording.active);
+      teachBtn.innerHTML = teaching
+        ? '<span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span><span>Stop &amp; save</span>'
+        : '<span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span><span>Teach</span>';
+      wrap.style.borderColor = teaching ? "rgba(239,68,68,0.65)" : "rgba(255,255,255,0.08)";
+      pauseBtn.style.color = humanHeld ? "#4ade80" : "#d7dbe3";
+    } catch (_) {}
+  }
+  pollState();
+  const pollInt = setInterval(pollState, 3000);
+
+  // Ordered, merged low-latency input queue
+  const inputQ = [];
+  let inputBusy = false;
+  function sendInput(ev) {
+    const last = inputQ[inputQ.length - 1];
+    if (last && last.kind === ev.kind) {
+      if (ev.kind === "mousemove") { inputQ[inputQ.length - 1] = ev; return; }
+      if (ev.kind === "wheel") {
+        last.deltaX += ev.deltaX; last.deltaY += ev.deltaY; last.x = ev.x; last.y = ev.y;
+        return;
+      }
+      if (ev.kind === "type" && last.text.length + ev.text.length <= 64) { last.text += ev.text; return; }
+    }
+    inputQ.push(ev);
+    pumpInput();
+  }
+  async function pumpInput() {
+    if (inputBusy) return;
+    inputBusy = true;
+    try {
+      while (inputQ.length && alive) {
+        const batch = inputQ.splice(0, 64);
+        try {
+          await fetch(baseURL + "/input", {
+            method: "POST",
+            headers: authHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify(batch.length === 1 ? batch[0] : batch),
+          });
+        } catch (_) {}
+      }
+    } finally {
+      inputBusy = false;
+    }
+  }
+
+  function toXY(e) {
+    const r = img.getBoundingClientRect();
+    if (!r.width || !r.height) return { x: 0, y: 0 };
+    return {
+      x: Math.max(0, Math.min(vw - 1, (e.clientX - r.left) * (vw / r.width))),
+      y: Math.max(0, Math.min(vh - 1, (e.clientY - r.top) * (vh / r.height))),
+    };
+  }
+  const btnName = function (b) { return b === 2 ? "right" : (b === 1 ? "middle" : "left"); };
+  let lastMoveTs = 0, downActive = false, downBtn = "left", lastPt = { x: 0, y: 0 };
+
+  function onWinMove(e) {
+    if (!downActive && e.target !== img) return;
+    const now = performance.now();
+    if (now - lastMoveTs < 16) return;
+    lastMoveTs = now;
+    lastPt = toXY(e);
+    sendInput({ kind: "mousemove", x: lastPt.x, y: lastPt.y });
+  }
+  function onWinUp(e) {
+    if (!downActive) return;
+    downActive = false;
+    const p = toXY(e);
+    sendInput({ kind: "mouseup", x: p.x, y: p.y, button: btnName(e.button) });
+  }
+  function onWinBlur() {
+    if (!downActive) return;
+    downActive = false;
+    sendInput({ kind: "mouseup", x: lastPt.x, y: lastPt.y, button: downBtn });
+  }
+  window.addEventListener("mousemove", onWinMove);
+  window.addEventListener("mouseup", onWinUp);
+  window.addEventListener("blur", onWinBlur);
+
+  img.addEventListener("mousedown", function (e) {
+    e.preventDefault();
+    stage.focus();
+    downActive = true;
+    downBtn = btnName(e.button);
+    lastPt = toXY(e);
+    sendInput({ kind: "mousedown", x: lastPt.x, y: lastPt.y, button: downBtn });
+  });
+  img.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+  img.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    const p = toXY(e);
+    sendInput({ kind: "wheel", x: p.x, y: p.y, deltaX: e.deltaX, deltaY: e.deltaY });
+  }, { passive: false });
+
+  // Direct keyboard + Ctrl+V (text or image paste!) when screen is focused
+  async function sendImageBlob(blob) {
+    const buf = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    }
+    const mime = blob.type || "image/png";
+    const ext = mime.split("/")[1] || "png";
+    const res = await api("/input/paste-image", "POST", {
+      filename: blob.name || ("pasted-" + Date.now() + "." + ext),
+      mime: mime,
+      data_b64: btoa(bin),
+    });
+    showToast(res && res.ok ? "Image pasted" : "Image paste failed");
+  }
+
+  stage.addEventListener("keydown", function (e) {
+    if (e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta") return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return; // handled by native paste event!
+    e.preventDefault();
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      sendInput({ kind: "type", text: e.key });
+      return;
+    }
+    const parts = [];
+    if (e.ctrlKey) parts.push("Control");
+    if (e.altKey) parts.push("Alt");
+    if (e.shiftKey && e.key.length > 1) parts.push("Shift");
+    if (e.metaKey) parts.push("Meta");
+    parts.push(e.key);
+    sendInput({ kind: "key", key: parts.join("+") });
+  });
+
+  stage.addEventListener("paste", async function (e) {
+    e.preventDefault();
+    const cd = e.clipboardData;
+    if (!cd) return;
+    if (cd.items) {
+      for (let i = 0; i < cd.items.length; i++) {
+        if (cd.items[i].type && cd.items[i].type.startsWith("image/")) {
+          const f = cd.items[i].getAsFile();
+          if (f) { await sendImageBlob(f); return; }
+        }
+      }
+    }
+    const text = cd.getData("text/plain");
+    if (text) {
+      sendInput({ kind: "paste", text: text });
+      showToast("Pasted text");
+    }
+  });
+
+  stage.addEventListener("dragover", function (e) { e.preventDefault(); dropOv.style.display = "flex"; });
+  stage.addEventListener("dragleave", function (e) { if (!stage.contains(e.relatedTarget)) dropOv.style.display = "none"; });
+  stage.addEventListener("drop", async function (e) {
+    e.preventDefault();
+    dropOv.style.display = "none";
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f && f.type.startsWith("image/")) await sendImageBlob(f);
+  });
+
+  // Minimal toolbar actions
+  capBtn.onclick = async function () {
+    await api("/cmd", "POST", { cmd: "shot" });
+    showToast("Screenshot saved to Files");
   };
-  fallback.appendChild(retryBtn);
-
-  frame.onerror = function () {
-    fallback.style.display = "flex";
+  pauseBtn.onclick = async function () {
+    await api("/cmd", "POST", { cmd: humanHeld ? "handback" : "takeover" });
+    pollState();
+    showToast(humanHeld ? "Agent resumed" : "Agent paused");
+  };
+  teachBtn.onclick = async function () {
+    if (!teaching) {
+      await api("/teach/start", "POST", {});
+      pollState();
+      showToast("Recording skill — act on the desktop");
+    } else {
+      const name = "Skill " + new Date().toLocaleTimeString();
+      const res = await api("/teach/stop", "POST", { name: name, description: "Recorded from OpenCode Computer panel" });
+      pollState();
+      showToast(res && res.ok ? "Skill saved" : "Recording stopped");
+    }
   };
 
-  root.appendChild(frame);
-  root.appendChild(fallback);
+  root._cleanup = function () {
+    alive = false;
+    clearInterval(pollInt);
+    clearTimeout(retryTimer);
+    clearTimeout(toastTimer);
+    if (ro) ro.disconnect();
+    window.removeEventListener("mousemove", onWinMove);
+    window.removeEventListener("mouseup", onWinUp);
+    window.removeEventListener("blur", onWinBlur);
+    img.src = "";
+  };
   return root;
 }
 
-// Resizable right-docked overlay inside OpenCode Desktop (used on Home/Draft screens
-// or whenever OpenCode's native session side panel isn't available yet).
-function createDockOverlay(viewerURL, baseURL, onVisibilityChange) {
+function createDockOverlay(baseURL, token) {
   const HOST_ID = "karpat-computer-opencode-dock";
   const old = document.getElementById(HOST_ID);
-  if (old) old.remove();
+  if (old) {
+    if (old._view && old._view._cleanup) old._view._cleanup();
+    old.remove();
+  }
 
   let open = false;
   let widthPx = Math.min(920, Math.max(540, Math.round(window.innerWidth * 0.54)));
@@ -84,19 +410,16 @@ function createDockOverlay(viewerURL, baseURL, onVisibilityChange) {
   wrap.style.cssText =
     "display:none;position:fixed;top:38px;right:0;bottom:0;z-index:9500;" +
     "width:" + widthPx + "px;max-width:92vw;min-width:380px;" +
-    "background:#0b0d11;border-left:1px solid rgba(255,255,255,0.12);" +
-    "box-shadow:-16px 0 48px rgba(0,0,0,0.55);flex-direction:column;";
+    "background:#0c0d10;border-left:1px solid rgba(255,255,255,0.1);" +
+    "box-shadow:-18px 0 48px rgba(0,0,0,0.6);flex-direction:column;";
 
-  // Drag handle on left edge
   const handle = document.createElement("div");
-  handle.title = "Drag to resize Karpat Computer";
-  handle.style.cssText =
-    "position:absolute;left:-4px;top:0;bottom:0;width:8px;cursor:ew-resize;z-index:2;";
+  handle.title = "Drag to resize";
+  handle.style.cssText = "position:absolute;left:-4px;top:0;bottom:0;width:8px;cursor:ew-resize;z-index:10;";
   let dragging = false;
   handle.addEventListener("mousedown", function (e) {
     e.preventDefault();
     dragging = true;
-    wrap.style.pointerEvents = "none";
     document.body.style.cursor = "ew-resize";
   });
   window.addEventListener("mousemove", function (e) {
@@ -107,42 +430,28 @@ function createDockOverlay(viewerURL, baseURL, onVisibilityChange) {
   window.addEventListener("mouseup", function () {
     if (!dragging) return;
     dragging = false;
-    wrap.style.pointerEvents = "";
     document.body.style.cursor = "";
   });
+  wrap.appendChild(handle);
 
-  // Compact native close button floating in the top-right corner of the drawer
-  const closeBtn = document.createElement("button");
-  closeBtn.textContent = "×";
-  closeBtn.title = "Hide Karpat Computer (Ctrl+Alt+K)";
-  closeBtn.style.cssText =
-    "position:absolute;top:5px;right:72px;z-index:5;width:24px;height:24px;border-radius:6px;" +
-    "border:1px solid rgba(255,255,255,0.12);background:#1b1f27;color:#eef0f4;" +
-    "font:15px/1 sans-serif;cursor:pointer;display:flex;align-items:center;justify-content:center;";
-  closeBtn.onclick = function () {
-    setOpen(false);
-  };
-
-  let contentMounted = false;
   function setOpen(next) {
     open = !!next;
-    if (open && !contentMounted) {
-      contentMounted = true;
-      wrap.appendChild(createComputerView(viewerURL, baseURL));
+    if (open && !wrap._view) {
+      wrap._view = createNativeComputerView(baseURL, token, function () { setOpen(false); });
+      wrap.appendChild(wrap._view);
+    } else if (!open && wrap._view) {
+      if (wrap._view._cleanup) wrap._view._cleanup();
+      wrap._view.remove();
+      wrap._view = null;
     }
     wrap.style.display = open ? "flex" : "none";
-    if (typeof onVisibilityChange === "function") onVisibilityChange(open);
   }
 
-  wrap.appendChild(handle);
-  wrap.appendChild(closeBtn);
   document.body.appendChild(wrap);
-
   return {
     isOpen: function () { return open; },
     setOpen: setOpen,
-    toggle: function () { setOpen(!open); },
-    destroy: function () { wrap.remove(); },
+    destroy: function () { setOpen(false); wrap.remove(); },
   };
 }
 
@@ -152,9 +461,9 @@ module.exports = Plugin.define({
   },
   i18n: {
     en: {
-      "panel.title": "Karpat Computer",
+      "panel.title": "Computer",
       "titlebar.label": "Computer",
-      "titlebar.title": "Toggle Karpat Computer live desktop panel",
+      "titlebar.title": "Toggle Karpat Computer live desktop (Ctrl+Alt+K)",
       "command.title": "Toggle Karpat Computer",
       "command.description": "Open or hide the live Karpat VPS computer right inside OpenCode",
     },
@@ -162,11 +471,11 @@ module.exports = Plugin.define({
   setup(ctx) {
     const opts = (ctx && ctx.options) || {};
     const baseURL = String(opts.url || "http://127.0.0.1:7700").replace(/\/+$/, "");
-    const viewerURL = buildViewerURL(opts);
+    const token = String(opts.token || "").trim();
     const panelKey = ctx.id + ":main";
     const iconName = (ctx.icons && ctx.icons.computer) || "layout-right";
 
-    const dockOverlay = createDockOverlay(viewerURL, baseURL);
+    const dockOverlay = createDockOverlay(baseURL, token);
     if (ctx.signal && typeof ctx.signal.addEventListener === "function") {
       ctx.signal.addEventListener("abort", function () {
         dockOverlay.destroy();
@@ -176,8 +485,7 @@ module.exports = Plugin.define({
     function currentSession() {
       try {
         if (ctx.sessions && typeof ctx.sessions.current === "function") {
-          const s = ctx.sessions.current();
-          if (s) return s;
+          return ctx.sessions.current() || null;
         }
       } catch (_) {}
       return null;
@@ -185,49 +493,33 @@ module.exports = Plugin.define({
 
     function isLiveSession(s) {
       if (!s || !s.id || !s.location) return false;
-      try {
-        if (s.pending) return false;
-      } catch (_) {}
-      // Draft tabs in OpenCode before the first message don't have a real side-panel route yet.
+      try { if (s.pending) return false; } catch (_) {}
       if (typeof s.key === "string" && s.key.indexOf("draft") !== -1) return false;
       return true;
     }
 
     function togglePanel() {
-      // If fallback dock overlay is currently open, close it cleanly.
       if (dockOverlay.isOpen()) {
         dockOverlay.setOpen(false);
         return;
       }
-
       const s = currentSession();
       if (isLiveSession(s) && ctx.layout && (typeof ctx.layout.ready !== "function" || ctx.layout.ready())) {
         try {
           const st = typeof ctx.layout.state === "function" ? ctx.layout.state(panelKey, s) : "closed";
           if (st === "visible") {
-            if (typeof ctx.layout.hide === "function") {
-              ctx.layout.hide(panelKey, s);
-              return;
-            }
-            if (ctx.layout.side && typeof ctx.layout.side.toggle === "function") {
-              ctx.layout.side.toggle(s);
-              return;
-            }
+            if (typeof ctx.layout.hide === "function") { ctx.layout.hide(panelKey, s); return; }
+            if (ctx.layout.side && typeof ctx.layout.side.toggle === "function") { ctx.layout.side.toggle(s); return; }
           }
           if (typeof ctx.layout.open === "function") {
             ctx.layout.open(panelKey, s, { tab: "select" });
           } else if (typeof ctx.layout.toggle === "function") {
             ctx.layout.toggle(panelKey, s);
           }
-          // Verify native side panel actually opened and rendered; if not (e.g. new/draft
-          // session before first message or narrow window), open our docked drawer immediately.
           setTimeout(function () {
             try {
-              const nowVisible =
-                typeof ctx.layout.state === "function" && ctx.layout.state(panelKey, s) === "visible";
-              if (!nowVisible) {
-                dockOverlay.setOpen(true);
-              }
+              const vis = typeof ctx.layout.state === "function" && ctx.layout.state(panelKey, s) === "visible";
+              if (!vis) dockOverlay.setOpen(true);
             } catch (_) {
               dockOverlay.setOpen(true);
             }
@@ -235,17 +527,12 @@ module.exports = Plugin.define({
           return;
         } catch (_) {}
       }
-
-      // On Home / New Session / Draft screen (before starting a conversation):
-      // immediately open the resizable right-docked Karpat Computer drawer!
       dockOverlay.setOpen(true);
     }
 
     const tabItem = {
       id: "main",
-      get title() {
-        return typeof ctx.t === "function" ? ctx.t("panel.title") : "Karpat Computer";
-      },
+      get title() { return "Computer"; },
       draggable: false,
       label() {
         const el = document.createElement("span");
@@ -265,23 +552,14 @@ module.exports = Plugin.define({
         id: "main",
         region: "side",
         width: 760,
-        mobile: {
-          title: "Computer",
-          order: 35,
-          kind: "menu",
-          icon: iconName,
-        },
+        mobile: { title: "Computer", order: 35, kind: "menu", icon: iconName },
         list(args) {
-          if (args && Array.isArray(args.open) && args.open.includes("main")) {
-            return [tabItem];
-          }
+          if (args && Array.isArray(args.open) && args.open.includes("main")) return [tabItem];
           return [];
         },
-        closed() {
-          return { icon: iconName };
-        },
+        closed() { return { icon: iconName }; },
         render() {
-          return createComputerView(viewerURL, baseURL);
+          return createNativeComputerView(baseURL, token);
         },
       });
     }
@@ -291,7 +569,7 @@ module.exports = Plugin.define({
         return {
           id: "computer",
           label: "Computer",
-          title: "Toggle Karpat Computer live VPS desktop (Ctrl+Alt+K)",
+          title: "Toggle Karpat Computer live desktop (Ctrl+Alt+K)",
           icon: iconName,
           run: togglePanel,
         };
