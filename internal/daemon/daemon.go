@@ -32,6 +32,14 @@ import (
 //go:embed viewer.html
 var viewerHTML []byte
 
+//go:embed favicon.svg
+var faviconSVG []byte
+
+//go:embed icon-192.png
+var icon192PNG []byte
+
+const webManifestJSON = `{"name":"Karpat Computer","short_name":"Karpat","start_url":"/view","display":"standalone","background_color":"#f4f4f2","theme_color":"#ffffff","icons":[{"src":"/icon-192.png","sizes":"192x192","type":"image/png"},{"src":"/favicon.svg","sizes":"any","type":"image/svg+xml"}]}`
+
 // ActionLogEntry records one timestamped event in the live viewer & replay audit log.
 type ActionLogEntry struct {
 	Timestamp  float64  `json:"t"`
@@ -161,6 +169,26 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/healthz", s.handleHealth)
+	mux.HandleFunc("/favicon.svg", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/svg+xml")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(faviconSVG)
+	})
+	mux.HandleFunc("/icon-192.png", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(icon192PNG)
+	})
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(icon192PNG)
+	})
+	mux.HandleFunc("/manifest.webmanifest", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/manifest+json")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write([]byte(webManifestJSON))
+	})
 	mux.HandleFunc("/auth", s.handleAuth)
 	mux.HandleFunc("/view", s.requireAuth(s.handleView))
 	mux.HandleFunc("/stream", s.requireAuth(s.handleStream))
@@ -1160,15 +1188,52 @@ func (s *Server) handleInput(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 
-	// Navigation/refresh buttons work anytime; interactive mouse/key require Take Over!
-	if ev.Kind == "click" || ev.Kind == "wheel" || ev.Kind == "type" || ev.Kind == "key" {
-		if held, _, _ := s.hold.Snapshot(); !held {
-			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "click Take Over first to send input"})
-			return
-		}
+	// Direct seamless human intervention: mouse, scroll, and keyboard ALWAYS work immediately
+	// with zero "Take Over" button friction. TouchHuman gives a 2.5s quiet grace window so the
+	// agent yields cleanly while the human is interacting.
+	if ev.Kind == "mousemove" || ev.Kind == "mousedown" || ev.Kind == "mouseup" || ev.Kind == "click" || ev.Kind == "wheel" || ev.Kind == "type" || ev.Kind == "key" {
+		s.hold.TouchHuman(2500 * time.Millisecond)
 	}
 
 	switch ev.Kind {
+	case "mousemove":
+		_ = s.browser.DispatchMouse(ctx, "mouseMoved", ev.X, ev.Y, "none", 0, 0, 0)
+	case "mousedown":
+		if ev.Button == "" {
+			ev.Button = "left"
+		}
+		if ev.ClickCount <= 0 {
+			ev.ClickCount = 1
+		}
+		var inspected cdp.InspectedElement
+		recording := s.recorder.Active()
+		if recording {
+			inspected = s.browser.InspectPoint(ctx, ev.X, ev.Y)
+		}
+		_ = s.browser.DispatchMouse(ctx, "mouseMoved", ev.X, ev.Y, "none", 0, 0, 0)
+		_ = s.browser.DispatchMouse(ctx, "mousePressed", ev.X, ev.Y, ev.Button, ev.ClickCount, 0, 0)
+		if recording {
+			kf, _ := s.browser.CaptureFrame(ctx, 68)
+			s.recorder.Record(skills.RawEvent{
+				Kind:        skills.StepClick,
+				URL:         inspected.URL,
+				Role:        inspected.Role,
+				Label:       inspected.Label,
+				Selector:    inspected.Selector,
+				InputType:   inspected.InputType,
+				IsSensitive: inspected.IsSensitive,
+				KeyframeJPG: kf,
+			})
+		}
+	case "mouseup":
+		if ev.Button == "" {
+			ev.Button = "left"
+		}
+		if ev.ClickCount <= 0 {
+			ev.ClickCount = 1
+		}
+		_ = s.browser.DispatchMouse(ctx, "mouseReleased", ev.X, ev.Y, ev.Button, ev.ClickCount, 0, 0)
+		_, _ = s.browser.CaptureFrame(ctx, 68)
 	case "click":
 		if ev.Button == "" {
 			ev.Button = "left"

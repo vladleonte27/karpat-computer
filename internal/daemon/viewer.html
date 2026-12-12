@@ -3,269 +3,402 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>KarpatCloud Agent Computer · Studio</title>
+<title>Karpat Computer</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#ffffff">
 <style>
   :root {
-    --bg: #0b0d12;
-    --surface: #121620;
-    --surface-2: #181e2b;
-    --border: rgba(255,255,255,0.09);
-    --border-strong: rgba(255,255,255,0.16);
-    --fg: #f3f5f9;
-    --muted: #8b95a8;
-    --blue: #1e5bff;
-    --blue-soft: rgba(30,91,255,0.16);
-    --pink: #ff4d8d;
-    --green: #10b981;
-    --red: #ef4444;
-    --amber: #f59e0b;
-    --radius: 12px;
+    --canvas: #f4f4f2;
+    --surface: #ffffff;
+    --subtle: #f1f1ef;
+    --hover: #eaeae6;
+    --border: rgba(15, 17, 21, 0.09);
+    --border-strong: rgba(15, 17, 21, 0.16);
+    --ink: #111214;
+    --ink-2: #52555c;
+    --ink-3: #868a94;
+    --accent: #1e5bff;
+    --green: #15803d;
+    --green-soft: #ecfdf5;
+    --red: #dc2626;
+    --red-soft: #fef2f2;
+    --amber-bg: #fffbeb;
+    --amber-ink: #92400e;
+    --amber-border: #fde68a;
   }
   * { box-sizing: border-box; }
   html, body {
-    margin: 0; height: 100%; background: var(--bg); color: var(--fg);
-    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    margin: 0; height: 100%; background: var(--canvas); color: var(--ink);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
     overflow: hidden;
   }
   body { display: flex; flex-direction: column; }
 
-  /* Header */
+  /* Minimal Top Chrome */
   header {
-    display: flex; align-items: center; gap: 8px; padding: 8px 12px;
-    background: var(--surface); border-bottom: 1px solid var(--border);
-    min-height: 50px; flex-shrink: 0; transition: background .2s, border-color .2s;
+    height: 50px; padding: 0 14px; background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 12px; flex-shrink: 0;
   }
-  header.human-control { background: #09231b; border-bottom-color: rgba(16,185,129,0.55); }
-  header.teaching { background: #260d14; border-bottom-color: rgba(239,68,68,0.6); }
-
-  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; }
-  .brand-k { color: #5b8cff; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
-  .dot.live { background: var(--green); box-shadow: 0 0 8px var(--green); }
-  .pill {
-    font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap;
-    background: var(--blue-soft); color: #93b4ff; border: 1px solid rgba(30,91,255,0.35);
+  .brand {
+    display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13.5px;
+    letter-spacing: -0.02em; color: var(--ink); white-space: nowrap;
   }
-  header.human-control .pill { background: rgba(16,185,129,0.18); color: #6ee7b7; border-color: rgba(16,185,129,0.45); }
-  header.teaching .pill { background: rgba(239,68,68,0.2); color: #fca5a5; border-color: rgba(239,68,68,0.5); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #c5c7ce; flex-shrink: 0; }
+  .dot.live { background: #16a34a; }
+  .meta-chip {
+    font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums;
+    white-space: nowrap; padding-left: 2px;
+  }
 
-  .nav-group { display: flex; align-items: center; gap: 4px; }
-  .url-form { flex: 1; min-width: 120px; display: flex; }
+  /* Safari/Arc-style unified URL pill */
+  .bar-center { flex: 1; display: flex; justify-content: center; min-width: 0; }
+  .url-pill {
+    width: 100%; max-width: 620px; height: 34px; background: var(--subtle);
+    border: 1px solid transparent; border-radius: 10px; padding: 0 6px;
+    display: flex; align-items: center; gap: 2px; transition: background .15s, border-color .15s, box-shadow .15s;
+  }
+  .url-pill:focus-within {
+    background: var(--surface); border-color: var(--border-strong);
+    box-shadow: 0 0 0 3px rgba(17,18,20,0.06);
+  }
+  .icon-btn {
+    width: 26px; height: 26px; border: none; background: transparent; color: var(--ink-2);
+    border-radius: 7px; display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; flex-shrink: 0; transition: background .12s, color .12s;
+  }
+  .icon-btn:hover { background: rgba(0,0,0,0.055); color: var(--ink); }
+  .url-form { flex: 1; min-width: 0; display: flex; }
   .url-input {
-    width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border);
-    border-radius: 8px; padding: 6px 10px; font: 12px ui-monospace, SFMono-Regular, Consolas, monospace; outline: none;
+    width: 100%; border: none; background: transparent; color: var(--ink);
+    font: 12.5px/1 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+    padding: 0 6px; outline: none; text-overflow: ellipsis;
   }
-  .url-input:focus { border-color: var(--blue); }
+  .url-input::placeholder { color: var(--ink-3); }
 
+  .bar-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+  /* Clean Buttons */
   .btn {
-    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-    border: 1px solid var(--border); background: var(--surface-2); color: var(--fg);
-    border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 600;
-    cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, transform .08s;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 32px; padding: 0 13px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+    font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
+    transition: background .14s, border-color .14s, transform .08s;
   }
-  .btn:hover { background: #232b3d; border-color: var(--border-strong); }
-  .btn:active { transform: scale(0.98); }
-  .btn.icon { padding: 6px 8px; }
-  .btn.blue { background: var(--blue); border-color: var(--blue); color: #fff; }
-  .btn.blue:hover { background: #1749d4; }
-  .btn.green { background: var(--green); border-color: var(--green); color: #052017; }
-  .btn.green:hover { background: #0ea572; }
-  .btn.red { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.45); color: #fca5a5; }
-  .btn.red:hover { background: rgba(239,68,68,0.28); }
-  .btn.red-solid { background: var(--red); border-color: var(--red); color: #fff; }
-  .btn.sm { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
-  .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); display: inline-block; }
+  .btn:hover { background: var(--subtle); border-color: var(--border-strong); }
+  .btn:active { transform: scale(0.985); }
+  .btn.solid { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .btn.solid:hover { background: #26282e; }
+  .btn.green { background: var(--green); border-color: var(--green); color: #fff; }
+  .btn.green:hover { background: #166534; }
+  .btn.danger-soft { background: var(--red-soft); border-color: rgba(220,38,38,0.22); color: #b91c1c; }
+  .btn.danger-soft:hover { background: #fee2e2; }
+  .btn.sm { height: 27px; padding: 0 10px; font-size: 11.5px; }
+  .btn.sq { border-radius: 8px; }
+  .btn.icon-only { width: 32px; padding: 0; border-radius: 8px; }
 
-  /* Banners */
+  /* Inline Alert Banners (Approval & Stop) */
   .banner {
     display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-    padding: 8px 14px; font-size: 12px; font-weight: 500; flex-shrink: 0;
+    padding: 9px 16px; font-size: 12.5px; flex-shrink: 0;
+    background: var(--amber-bg); border-bottom: 1px solid var(--amber-border); color: var(--amber-ink);
   }
   .banner.show { display: flex; }
-  #teachBanner { background: rgba(239,68,68,0.13); border-bottom: 1px solid rgba(239,68,68,0.45); color: #fecaca; }
-  #approvalBanner { background: rgba(245,158,11,0.14); border-bottom: 1px solid rgba(245,158,11,0.5); color: #fde68a; }
-  #stopBanner { background: rgba(245,158,11,0.12); border-bottom: 1px solid rgba(245,158,11,0.4); color: #fde68a; }
   .banner-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .note-input {
-    background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.18); color: #fff;
-    border-radius: 6px; padding: 4px 8px; font-size: 12px; width: 210px; outline: none;
+
+  /* Main Studio Layout */
+  main { flex: 1; display: flex; min-height: 0; position: relative; }
+
+  #stage {
+    flex: 1; min-width: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; padding: 18px 20px 14px; gap: 12px;
+    position: relative;
   }
 
-  /* Main layout */
-  main { flex: 1; display: flex; min-height: 0; position: relative; }
-  #stage {
-    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-    min-width: 0; padding: 12px; gap: 10px; background: radial-gradient(circle at 50% 0%, #131a29 0%, #080a0f 70%);
+  /* Computer Frame (macOS / GrokBot clean floating window) */
+  #frameShell {
+    position: relative; max-width: 100%; max-height: calc(100% - 48px);
+    display: flex; flex-direction: column;
+    background: #111; border-radius: 13px; overflow: hidden;
+    border: 1px solid rgba(15,17,21,0.12);
+    box-shadow: 0 20px 50px -16px rgba(15,17,21,0.18), 0 2px 6px rgba(15,17,21,0.06);
+    transition: border-color .18s, box-shadow .18s;
   }
-  #wrap {
-    position: relative; max-width: 100%; max-height: calc(100% - 42px);
-    border: 1.5px solid var(--border-strong); border-radius: 12px; overflow: hidden;
-    box-shadow: 0 24px 64px rgba(0,0,0,0.65); background: #000; transition: border-color .2s, box-shadow .2s;
+  #frameShell.interactive {
+    border-color: var(--green);
+    box-shadow: 0 0 0 2px rgba(21,128,61,0.18), 0 20px 50px -16px rgba(15,17,21,0.18);
   }
-  #wrap.interactive { border-color: var(--green); box-shadow: 0 0 0 2px rgba(16,185,129,0.22), 0 24px 64px rgba(0,0,0,0.65); cursor: crosshair; }
-  #wrap.recording { border-color: var(--red); box-shadow: 0 0 0 3px rgba(239,68,68,0.28), 0 24px 64px rgba(0,0,0,0.65); cursor: crosshair; }
+  #frameShell.recording {
+    border-color: var(--red);
+    box-shadow: 0 0 0 2px rgba(220,38,38,0.2), 0 20px 50px -16px rgba(15,17,21,0.18);
+  }
+
+  /* Attached Teach-a-Skill White Top Strip (exact clean GrokBot feel) */
+  #teachStrip {
+    display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--border);
+    color: var(--ink); font-size: 12.5px;
+  }
+  #frameShell.recording #teachStrip { display: flex; }
+  .teach-left { display: flex; align-items: center; gap: 8px; }
+  .teach-title { font-weight: 500; }
+  .teach-sub { color: var(--ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .teach-right { display: flex; align-items: center; gap: 6px; }
+  .teach-note-in {
+    height: 27px; width: 175px; padding: 0 9px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--subtle); color: var(--ink);
+    font-size: 12px; outline: none;
+  }
+  .teach-note-in:focus { background: var(--surface); border-color: var(--border-strong); }
+
+  #wrap { position: relative; outline: none; display: flex; background: #0c0d10; cursor: default; }
+  #frameShell.recording #wrap { cursor: crosshair; }
   #screen {
-    display: block; max-width: 100%; max-height: calc(100vh - 150px);
-    background: #000; user-select: none; -webkit-user-drag: none;
+    display: block; max-width: 100%; max-height: calc(100vh - 156px);
+    width: auto; height: auto; user-select: none; -webkit-user-drag: none; background: #0c0d10;
   }
   #ptr {
-    position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px;
-    border: 2.5px solid var(--pink); background: rgba(255,77,141,0.24); border-radius: 50%;
-    pointer-events: none; opacity: 0; transition: left .16s ease, top .16s ease, opacity .45s ease;
+    position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px;
+    border: 2px solid var(--accent); background: rgba(30,91,255,0.18); border-radius: 50%;
+    pointer-events: none; opacity: 0; transition: left .15s ease, top .15s ease, opacity .4s ease;
   }
   #hl {
-    position: absolute; border: 2px solid var(--pink); background: rgba(255,77,141,0.1);
-    pointer-events: none; opacity: 0; transition: opacity .45s ease; border-radius: 4px;
+    position: absolute; border: 1.5px solid var(--accent); background: rgba(30,91,255,0.08);
+    pointer-events: none; opacity: 0; transition: opacity .4s ease; border-radius: 4px;
   }
 
-  /* Floating bottom pill bar (GrokBot-inspired clean chrome) */
+  /* Drag-drop image overlay */
+  #dropOverlay {
+    display: none; position: absolute; inset: 0; z-index: 10;
+    background: rgba(255,255,255,0.88); backdrop-filter: blur(6px);
+    align-items: center; justify-content: center; flex-direction: column; gap: 6px;
+    color: var(--ink); font-weight: 600; font-size: 14px;
+    border: 2px dashed var(--ink-2); border-radius: 12px; margin: 8px;
+  }
+  #dropOverlay.show { display: flex; }
+  #dropOverlay span { font-size: 12px; font-weight: 400; color: var(--ink-2); }
+
+  /* Floating Frosted Bottom Pill */
   .dock {
-    display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px;
-    background: rgba(18,22,32,0.92); border: 1px solid var(--border-strong);
-    border-radius: 999px; backdrop-filter: blur(12px); box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+    display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px;
+    background: rgba(255,255,255,0.92); border: 1px solid var(--border);
+    border-radius: 999px; backdrop-filter: blur(12px);
+    box-shadow: 0 8px 24px -6px rgba(15,17,21,0.1), 0 1px 2px rgba(15,17,21,0.05);
   }
-  .dock .btn { border-radius: 999px; border-color: transparent; background: transparent; padding: 5px 11px; }
-  .dock .btn:hover { background: rgba(255,255,255,0.08); }
-  .dock .sep { width: 1px; height: 18px; background: var(--border); }
+  .dock-btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px;
+    border: none; background: transparent; color: var(--ink); font-size: 12.5px; font-weight: 500;
+    border-radius: 999px; cursor: pointer; transition: background .12s;
+  }
+  .dock-btn:hover { background: var(--subtle); }
+  .dock-sep { width: 1px; height: 16px; background: var(--border); margin: 0 2px; }
+  .rec-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); flex-shrink: 0; }
 
-  /* Right Inspector Drawer */
+  /* Right Inspector Drawer (Apple Settings / Grok Settings flat light style) */
   aside {
-    width: 370px; max-width: 100vw; border-left: 1px solid var(--border); background: var(--surface);
-    display: flex; flex-direction: column; min-height: 0; flex-shrink: 0;
+    width: 344px; max-width: 100vw; background: var(--surface);
+    border-left: 1px solid var(--border); display: flex; flex-direction: column;
+    min-height: 0; flex-shrink: 0;
   }
   aside.collapsed { display: none; }
+
   .tabs {
-    display: flex; gap: 2px; padding: 8px 8px 0; border-bottom: 1px solid var(--border);
-    background: var(--surface); overflow-x: auto;
+    display: flex; padding: 0 10px; border-bottom: 1px solid var(--border); gap: 2px;
+    background: var(--surface); overflow-x: auto; flex-shrink: 0;
   }
   .tab {
-    flex: 1; text-align: center; padding: 7px 6px 9px; font-size: 11.5px; font-weight: 600;
-    color: var(--muted); background: transparent; border: none; border-bottom: 2px solid transparent;
-    cursor: pointer; white-space: nowrap; transition: color .15s, border-color .15s;
+    flex: 1; padding: 11px 6px 9px; border: none; background: transparent;
+    color: var(--ink-3); font-size: 12px; font-weight: 500; cursor: pointer;
+    border-bottom: 2px solid transparent; white-space: nowrap; transition: color .14s;
   }
-  .tab:hover { color: var(--fg); }
-  .tab.active { color: #fff; border-bottom-color: var(--blue); }
+  .tab:hover { color: var(--ink); }
+  .tab.active { color: var(--ink); font-weight: 600; border-bottom-color: var(--ink); }
 
   .pane { display: none; flex: 1; flex-direction: column; min-height: 0; }
   .pane.active { display: flex; }
-  .pane-scroll { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
-  .pane-head {
+  .pane-bar {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 11px; color: var(--muted);
+    padding: 10px 14px; border-bottom: 1px solid var(--border);
+    font-size: 11.5px; font-weight: 500; color: var(--ink-2); flex-shrink: 0;
   }
+  .pane-scroll { flex: 1; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 0; }
 
-  .card {
-    background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px;
+  /* Flat macOS-style list rows & sections */
+  .section-label {
+    font-size: 11px; font-weight: 600; color: var(--ink-3); letter-spacing: 0.01em;
+    margin: 14px 0 6px;
+  }
+  .section-label:first-child { margin-top: 2px; }
+  .group {
+    border: 1px solid var(--border); border-radius: 11px; background: var(--surface); overflow: hidden;
+  }
+  .row {
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 5px;
+    border-bottom: 1px solid var(--border);
+  }
+  .row:last-child { border-bottom: none; }
+  .row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .row-title { font-size: 12.5px; font-weight: 500; color: var(--ink); }
+  .row-sub { font-size: 11.5px; color: var(--ink-2); word-break: break-word; }
+  .row-actions { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+
+  .quiet-badge {
+    font-size: 10.5px; font-weight: 500; padding: 1px 7px; border-radius: 999px;
+    background: var(--subtle); color: var(--ink-2); white-space: nowrap;
+  }
+  .quiet-badge.ok { background: var(--green-soft); color: var(--green); }
+  .quiet-badge.warn { background: var(--amber-bg); color: var(--amber-ink); }
+
+  /* Activity timeline */
+  .act {
+    padding: 8px 0; border-bottom: 1px solid rgba(15,17,21,0.055);
+    font-size: 12px; line-height: 1.45; color: var(--ink-2); word-break: break-word;
+  }
+  .act:first-child { color: var(--ink); }
+  .act .ts { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; margin-right: 6px; }
+  .act.warn { color: var(--amber-ink); }
+
+  /* Steer Composer (with image attachment!) */
+  .composer-wrap {
+    padding: 10px 12px; border-top: 1px solid var(--border); background: var(--surface);
     display: flex; flex-direction: column; gap: 6px;
   }
-  .card-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .card-title { font-weight: 600; font-size: 12.5px; color: var(--fg); }
-  .card-sub { font-size: 11px; color: var(--muted); word-break: break-word; }
-  .tag {
-    display: inline-block; font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
-    background: rgba(255,255,255,0.08); color: #cbd5e1;
+  .attach-preview {
+    display: none; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 5px 8px; border-radius: 8px; background: var(--subtle); font-size: 11.5px; color: var(--ink-2);
   }
-  .tag.ok { background: rgba(16,185,129,0.16); color: #6ee7b7; }
-  .tag.warn { background: rgba(245,158,11,0.16); color: #fde68a; }
-  .tag.blue { background: var(--blue-soft); color: #93b4ff; }
+  .attach-preview.show { display: flex; }
+  .attach-preview img { width: 28px; height: 28px; object-fit: cover; border-radius: 5px; border: 1px solid var(--border); }
+  .composer {
+    display: flex; align-items: center; gap: 4px; background: var(--subtle);
+    border: 1px solid transparent; border-radius: 12px; padding: 4px 5px 4px 8px;
+  }
+  .composer:focus-within { background: var(--surface); border-color: var(--border-strong); }
+  .composer input {
+    flex: 1; min-width: 0; border: none; background: transparent; color: var(--ink);
+    font-size: 12.5px; outline: none; padding: 4px 2px;
+  }
+  .send-btn {
+    width: 28px; height: 28px; border-radius: 8px; border: none; background: var(--ink); color: #fff;
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
+  }
+  .send-btn:hover { background: #2c2f36; }
 
-  /* Log */
-  .entry { padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.05); font: 11.5px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--muted); word-break: break-word; }
-  .entry:first-child { color: var(--fg); }
-  .entry.warn { color: #fde68a; }
-  .entry .ts { color: #566075; margin-right: 6px; }
-  .steer-box { padding: 8px 10px; border-top: 1px solid var(--border); display: flex; gap: 6px; }
+  /* Form controls */
   .field {
-    width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border);
-    border-radius: 7px; padding: 6px 9px; font-size: 12px; outline: none; font-family: inherit;
+    width: 100%; height: 32px; padding: 0 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+    font: 12.5px inherit; outline: none;
   }
-  .field:focus { border-color: var(--blue); }
-  select.field { cursor: pointer; }
-  textarea.field { min-height: 90px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px; resize: vertical; }
+  .field:focus { border-color: var(--ink); }
+  textarea.field { height: auto; min-height: 180px; padding: 9px 10px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 
-  /* Toggle switch */
-  .switch { position: relative; display: inline-block; width: 34px; height: 19px; flex-shrink: 0; }
+  /* iOS Switch */
+  .switch { position: relative; display: inline-block; width: 34px; height: 20px; flex-shrink: 0; }
   .switch input { opacity: 0; width: 0; height: 0; }
-  .slider {
-    position: absolute; inset: 0; background: #2b3344; border-radius: 999px; cursor: pointer; transition: .2s;
-  }
+  .slider { position: absolute; inset: 0; background: #d4d6dc; border-radius: 999px; cursor: pointer; transition: .18s; }
   .slider:before {
-    content: ""; position: absolute; height: 13px; width: 13px; left: 3px; bottom: 3px;
-    background: #fff; border-radius: 50%; transition: .2s;
+    content: ""; position: absolute; width: 16px; height: 16px; left: 2px; bottom: 2px;
+    background: #fff; border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,0.2); transition: .18s;
   }
-  .switch input:checked + .slider { background: var(--green); }
-  .switch input:checked + .slider:before { transform: translateX(15px); }
+  .switch input:checked + .slider { background: var(--ink); }
+  .switch input:checked + .slider:before { transform: translateX(14px); }
 
-  /* Filter pills */
-  .filters { display: flex; gap: 4px; flex-wrap: wrap; }
-  .fpill {
-    border: 1px solid var(--border); background: transparent; color: var(--muted);
-    border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 600; cursor: pointer;
+  /* Filter Segmented Control */
+  .seg { display: inline-flex; background: var(--subtle); padding: 2px; border-radius: 8px; gap: 2px; }
+  .seg button {
+    border: none; background: transparent; color: var(--ink-2); font-size: 11.5px; font-weight: 500;
+    padding: 4px 9px; border-radius: 6px; cursor: pointer;
   }
-  .fpill.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .seg button.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
 
-  /* Modal */
+  /* Modals */
   .modal-bg {
-    display: none; position: fixed; inset: 0; background: rgba(5,7,11,0.72); backdrop-filter: blur(6px);
-    align-items: center; justify-content: center; z-index: 50; padding: 16px;
+    display: none; position: fixed; inset: 0; background: rgba(15,17,21,0.34);
+    backdrop-filter: blur(4px); align-items: center; justify-content: center; z-index: 60; padding: 16px;
   }
   .modal-bg.open { display: flex; }
   .modal {
-    width: 100%; max-width: 520px; background: var(--surface); border: 1px solid var(--border-strong);
-    border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 12px;
-    box-shadow: 0 24px 64px rgba(0,0,0,0.75); max-height: 90vh; overflow-y: auto;
+    width: 100%; max-width: 480px; background: var(--surface); border: 1px solid var(--border);
+    border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 12px;
+    box-shadow: 0 24px 64px rgba(15,17,21,0.22); max-height: 88vh; overflow-y: auto;
   }
-  .modal h3 { margin: 0; font-size: 16px; }
-  .step-preview { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
-  .step-row { font-size: 11.5px; padding: 6px 8px; background: var(--bg); border-radius: 7px; border: 1px solid var(--border); }
+  .modal h3 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+  .step-list { max-height: 180px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; }
+  .step-item { padding: 7px 10px; font-size: 12px; border-bottom: 1px solid var(--border); color: var(--ink-2); }
+  .step-item:last-child { border-bottom: none; }
+  .step-item strong { color: var(--ink); font-weight: 600; }
 
-  .empty { text-align: center; padding: 26px 12px; color: var(--muted); font-size: 12px; }
+  .empty { text-align: center; padding: 30px 14px; color: var(--ink-3); font-size: 12.5px; line-height: 1.5; }
+
+  /* Subtle Toast */
+  #toast {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(12px);
+    background: var(--ink); color: #fff; padding: 8px 14px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; opacity: 0; pointer-events: none; z-index: 80;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.22); transition: opacity .18s, transform .18s;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
   @media (max-width: 860px) {
-    header { flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
-    .brand-text, .pill-hide-sm { display: none; }
-    .nav-group { display: none; }
-    .url-form { order: 10; flex-basis: 100%; }
-    #takeoverBtn { margin-left: auto; }
-    aside { position: fixed; right: 0; top: 92px; bottom: 0; z-index: 30; box-shadow: -16px 0 40px rgba(0,0,0,0.6); }
+    header { height: auto; flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
+    .meta-chip { display: none; }
+    .bar-center { order: 10; flex-basis: 100%; }
+    .bar-right { margin-left: auto; }
+    #stage { padding: 10px; }
+    aside { position: fixed; right: 0; top: 92px; bottom: 0; z-index: 40; box-shadow: -12px 0 36px rgba(15,17,21,0.14); }
     aside:not(.mobile-open) { display: none; }
   }
 </style>
 </head>
 <body>
-<header id="hdr">
-  <span id="liveDot" class="dot"></span>
-  <span class="brand"><span class="brand-k">Karpat</span><span class="brand-text"> Agent</span></span>
-  <span id="modeBadge" class="pill">Agent driving</span>
-  <div class="nav-group">
-    <button class="btn icon" id="backBtn" title="Back">&#8592;</button>
-    <button class="btn icon" id="fwdBtn" title="Forward">&#8594;</button>
-    <button class="btn icon" id="reloadBtn" title="Reload">&#8635;</button>
+<header>
+  <div class="brand">
+    <img src="/favicon.svg" alt="" width="22" height="22" style="border-radius:6px;display:block;flex-shrink:0;">
+    <span>Karpat</span>
+    <span id="liveDot" class="dot"></span>
+    <span id="metaChip" class="meta-chip">Browser · 0 MB</span>
   </div>
-  <form class="url-form" id="urlForm">
-    <input id="urlInput" class="url-input" type="text" placeholder="https://..." autocomplete="off">
-  </form>
-  <button class="btn blue" id="takeoverBtn">Take Over</button>
-  <button class="btn icon" id="drawerBtn" title="Toggle Inspector">Panel</button>
+
+  <div class="bar-center">
+    <div class="url-pill">
+      <button class="icon-btn" id="backBtn" title="Back" aria-label="Back">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M10 3.5L5.5 8 10 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="icon-btn" id="fwdBtn" title="Forward" aria-label="Forward">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="icon-btn" id="reloadBtn" title="Reload" aria-label="Reload">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M13 8a5 5 0 1 1-1.4-3.5M13 3v2.5h-2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <form class="url-form" id="urlForm">
+        <input id="urlInput" class="url-input" type="text" placeholder="Enter URL..." autocomplete="off">
+      </form>
+    </div>
+  </div>
+
+  <div class="bar-right">
+    <button class="btn icon-only" id="pauseBtn" title="Pause agent (you can always click/type directly anytime)" aria-label="Pause agent">
+      <svg id="pauseIcon" width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="4" y="3" width="2.6" height="10" rx="1" fill="currentColor"/><rect x="9.4" y="3" width="2.6" height="10" rx="1" fill="currentColor"/></svg>
+    </button>
+    <button class="btn icon-only" id="drawerBtn" title="Toggle sidebar" aria-label="Toggle sidebar">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 2.5v11" stroke="currentColor" stroke-width="1.4"/></svg>
+    </button>
+  </div>
 </header>
 
-<div id="teachBanner" class="banner">
-  <div><strong id="teachLabel">Watching &amp; learning</strong> · <span id="teachMeta">0:00 · 0 steps</span> <span class="tag ok">Passwords auto-redacted</span></div>
-  <div class="banner-actions">
-    <input id="teachNoteInput" class="note-input" placeholder="Add step note (optional)..." autocomplete="off">
-    <button class="btn sm" id="teachNoteBtn">+ Note</button>
-    <button class="btn sm red-solid" id="teachStopBtn">Stop &amp; Save Skill</button>
-    <button class="btn sm" id="teachDiscardBtn">Discard</button>
-  </div>
-</div>
-
 <div id="approvalBanner" class="banner">
-  <div id="approvalText"><strong>Approval required</strong></div>
+  <div id="approvalText"><strong>Approval needed</strong></div>
   <div class="banner-actions">
-    <button class="btn sm green" id="aprApproveBtn">Approve Once</button>
-    <button class="btn sm blue" id="aprAlwaysBtn">Always Allow Domain</button>
-    <button class="btn sm" id="aprTakeoverBtn">Take Over</button>
-    <button class="btn sm red" id="aprDenyBtn">Deny</button>
+    <button class="btn sm green" id="aprApproveBtn">Approve once</button>
+    <button class="btn sm" id="aprAlwaysBtn">Always allow site</button>
+    <button class="btn sm" id="aprTakeoverBtn">Take over</button>
+    <button class="btn sm danger-soft" id="aprDenyBtn">Deny</button>
   </div>
 </div>
 
@@ -273,158 +406,195 @@
 
 <main>
   <div id="stage">
-    <div id="wrap" tabindex="0">
-      <img id="screen" alt="Live Agent Computer Stream">
-      <div id="hl"></div>
-      <div id="ptr"></div>
+    <div id="frameShell">
+      <div id="teachStrip">
+        <div class="teach-left">
+          <span class="teach-title">Watching and learning</span>
+          <span id="teachMeta" class="teach-sub">0:00 · 0 steps</span>
+        </div>
+        <div class="teach-right">
+          <input id="teachNoteInput" class="teach-note-in" placeholder="Add note (Enter)..." autocomplete="off">
+          <button class="btn sm danger-soft" id="teachStopBtn">■ Stop &amp; save</button>
+          <button class="icon-btn" id="teachDiscardBtn" title="Discard recording" aria-label="Discard recording">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="wrap" tabindex="0">
+        <img id="screen" alt="Live computer display">
+        <div id="hl"></div>
+        <div id="ptr"></div>
+        <div id="dropOverlay">
+          Drop image to paste into computer
+          <span>Also saved in Files · Ctrl+V works anytime</span>
+        </div>
+      </div>
     </div>
+
     <div class="dock">
-      <button class="btn" id="teachBtn"><span class="rec-dot"></span> Teach a Skill</button>
-      <span class="sep"></span>
-      <button class="btn" id="snapBtn">Snap</button>
-      <span class="sep"></span>
-      <span id="profileChip" style="font-size:11px;color:var(--muted);padding:0 6px;">profile: default · 0 MB</span>
+      <button class="dock-btn" id="teachBtn"><span class="rec-dot"></span> Teach a skill</button>
+      <span class="dock-sep"></span>
+      <button class="dock-btn" id="pasteImgBtn" title="Paste or pick an image (Ctrl+V works anywhere)">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.4"/><circle cx="5.5" cy="6.5" r="1" fill="currentColor"/><path d="M3.5 11.5l3-3 2 2 2.5-2.5 2.5 3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Paste image</span>
+      </button>
+      <span class="dock-sep"></span>
+      <button class="dock-btn" id="snapBtn" title="Save screenshot to Files">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h1.3l.9-1.2h3.6l.9 1.2H12a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-6Z" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8.5" r="2.2" stroke="currentColor" stroke-width="1.4"/></svg>
+        <span>Capture</span>
+      </button>
     </div>
+    <input id="hiddenImgPicker" type="file" accept="image/*" style="display:none">
   </div>
 
   <aside id="drawer">
     <div class="tabs" role="tablist">
-      <button class="tab active" data-tab="log">Log</button>
+      <button class="tab active" data-tab="log">Activity</button>
       <button class="tab" data-tab="skills">Skills</button>
       <button class="tab" data-tab="routines">Routines</button>
-      <button class="tab" data-tab="library">Library</button>
-      <button class="tab" data-tab="safety">Vault &amp; Safety</button>
+      <button class="tab" data-tab="library">Files</button>
+      <button class="tab" data-tab="safety">Safety</button>
     </div>
 
-    <!-- Tab 1: Live Log & Steer -->
+    <!-- Activity & Steer -->
     <div id="pane-log" class="pane active">
-      <div class="pane-head">
-        <span>Live Action Timeline</span>
-        <span id="metaInfo">0 MB</span>
-      </div>
       <div id="log" class="pane-scroll"></div>
-      <form class="steer-box" id="steerForm">
-        <input id="steerInput" class="field" type="text" placeholder="Steer agent live (e.g. pick Pro plan)..." autocomplete="off">
-        <button class="btn blue" type="submit">Steer</button>
-      </form>
+      <div class="composer-wrap">
+        <div id="steerAttachBar" class="attach-preview">
+          <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+            <img id="steerThumb" alt="Attached">
+            <span id="steerAttachName" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+          </div>
+          <button class="icon-btn" id="steerClearImg" title="Remove attachment">×</button>
+        </div>
+        <form class="composer" id="steerForm">
+          <button type="button" class="icon-btn" id="steerPickImg" title="Attach image (or paste into box)">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M12.5 7.5l-5.2 5.2a3 3 0 0 1-4.2-4.2l5.6-5.6a2 2 0 1 1 2.8 2.8L6 11.2a1 1 0 1 1-1.4-1.4l4.8-4.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          </button>
+          <input id="steerInput" type="text" placeholder="Steer agent or paste image..." autocomplete="off">
+          <button class="send-btn" type="submit" aria-label="Send steer">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M8 12.5V3.5M4 7.5L8 3.5l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </form>
+        <input id="steerImgPicker" type="file" accept="image/*" style="display:none">
+      </div>
     </div>
 
-    <!-- Tab 2: Skills Registry -->
+    <!-- Skills -->
     <div id="pane-skills" class="pane">
-      <div class="pane-head">
-        <span>Learned &amp; Custom Skills (SKILL.md)</span>
-        <button class="btn sm blue" id="newManualSkillBtn">+ New</button>
+      <div class="pane-bar">
+        <span>Learned &amp; custom skills</span>
+        <button class="btn sm" id="newManualSkillBtn">New skill</button>
       </div>
       <div id="skillsList" class="pane-scroll"></div>
     </div>
 
-    <!-- Tab 3: Routines Scheduler -->
+    <!-- Routines -->
     <div id="pane-routines" class="pane">
-      <div class="pane-head">
-        <span>Scheduled Routines (Cron)</span>
-        <button class="btn sm blue" id="newRoutineBtn">+ Schedule</button>
+      <div class="pane-bar">
+        <span>Scheduled routines</span>
+        <button class="btn sm" id="newRoutineBtn">New routine</button>
       </div>
       <div id="routinesList" class="pane-scroll"></div>
     </div>
 
-    <!-- Tab 4: Artifact Library -->
+    <!-- Files / Library -->
     <div id="pane-library" class="pane">
-      <div class="pane-head" style="flex-direction:column;align-items:stretch;gap:6px;">
-        <div class="filters" id="libFilters">
-          <button class="fpill active" data-cat="all">All</button>
-          <button class="fpill" data-cat="media">Media</button>
-          <button class="fpill" data-cat="page">Pages</button>
-          <button class="fpill" data-cat="file">Files</button>
+      <div class="pane-bar" style="flex-direction:column;align-items:stretch;gap:8px;">
+        <div class="seg" id="libFilters">
+          <button class="active" data-cat="all">All</button>
+          <button data-cat="media">Media</button>
+          <button data-cat="page">Pages</button>
+          <button data-cat="file">Files</button>
         </div>
-        <input id="libSearch" class="field" placeholder="Search artifacts..." autocomplete="off">
+        <input id="libSearch" class="field" placeholder="Search files..." autocomplete="off">
       </div>
       <div id="libraryList" class="pane-scroll"></div>
     </div>
 
-    <!-- Tab 5: Vault & Safety -->
+    <!-- Safety & Vault -->
     <div id="pane-safety" class="pane">
       <div class="pane-scroll">
-        <div class="card">
-          <div class="card-row">
-            <span class="card-title">Approval Review Mode</span>
-            <select id="reviewModeSel" class="field" style="width:auto;">
-              <option value="auto-review">Auto-review</option>
-              <option value="strict">Strict (ask all)</option>
-              <option value="autonomous">Autonomous</option>
-            </select>
+        <div class="section-label">Approvals</div>
+        <div class="group">
+          <div class="row">
+            <div class="row-top">
+              <span class="row-title">Review mode</span>
+              <select id="reviewModeSel" class="field" style="width:auto;height:28px;">
+                <option value="auto-review">Auto-review</option>
+                <option value="strict">Strict</option>
+                <option value="autonomous">Run everything</option>
+              </select>
+            </div>
+            <div class="row-sub">Checks risky actions (payments, deletes, sends) and asks before proceeding.</div>
           </div>
-          <div class="card-sub">Auto-review pauses before payments, deletes, external sends, and Ask-First rules.</div>
         </div>
 
-        <div class="card">
-          <div class="card-row">
-            <span class="card-title">Policy Exceptions</span>
-            <button class="btn sm" id="addRuleToggleBtn">+ Add rule</button>
-          </div>
-          <form id="ruleForm" style="display:none;flex-direction:column;gap:6px;margin-top:4px;">
-            <select id="ruleListSel" class="field">
-              <option value="ask_first">Ask first (always pause)</option>
-              <option value="never_ask">Never ask (allow silently)</option>
-            </select>
-            <input id="ruleDomain" class="field" placeholder="Domain (e.g. stripe.com or *)" autocomplete="off">
-            <input id="ruleAction" class="field" placeholder="Action keyword (e.g. click, delete, *)" autocomplete="off">
-            <button class="btn sm blue" type="submit">Save Rule</button>
-          </form>
-          <div id="rulesList" style="display:flex;flex-direction:column;gap:5px;"></div>
+        <div class="section-label" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Exceptions</span>
+          <button class="btn sm" id="addRuleToggleBtn">+ Add rule</button>
         </div>
+        <form id="ruleForm" class="group" style="display:none;padding:10px;gap:7px;flex-direction:column;margin-bottom:8px;">
+          <select id="ruleListSel" class="field">
+            <option value="ask_first">Ask first</option>
+            <option value="never_ask">Never ask</option>
+          </select>
+          <input id="ruleDomain" class="field" placeholder="Domain (e.g. stripe.com or *)" autocomplete="off">
+          <input id="ruleAction" class="field" placeholder="Action (e.g. click, delete, *)" autocomplete="off">
+          <button class="btn sm solid sq" type="submit">Save rule</button>
+        </form>
+        <div id="rulesList" class="group"></div>
 
-        <div class="card">
-          <div class="card-row">
-            <span class="card-title">Encrypted Vault (AES-256-GCM)</span>
-            <button class="btn sm blue" id="addVaultToggleBtn">+ Add</button>
-          </div>
-          <div class="card-sub">Stored encrypted on your VPS. The daemon autofills directly — the LLM never sees passwords.</div>
-          <form id="vaultForm" style="display:none;flex-direction:column;gap:6px;margin-top:4px;">
-            <select id="vKind" class="field">
-              <option value="login">Login</option>
-              <option value="contact">Contact info</option>
-              <option value="api_key">API Key</option>
-            </select>
-            <input id="vDomain" class="field" placeholder="Domain (e.g. dash.cloudflare.com)" autocomplete="off">
-            <input id="vLabel" class="field" placeholder="Label (e.g. Cloudflare)" autocomplete="off">
-            <input id="vUser" class="field" placeholder="Username / Email" autocomplete="off">
-            <input id="vPass" class="field" type="password" placeholder="Password / Secret" autocomplete="off">
-            <button class="btn sm blue" type="submit">Encrypt &amp; Save</button>
-          </form>
-          <div id="vaultList" style="display:flex;flex-direction:column;gap:5px;"></div>
+        <div class="section-label" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>Vault (AES-256)</span>
+          <button class="btn sm" id="addVaultToggleBtn">+ New item</button>
         </div>
+        <form id="vaultForm" class="group" style="display:none;padding:10px;gap:7px;flex-direction:column;margin-bottom:8px;">
+          <select id="vKind" class="field">
+            <option value="login">Login</option>
+            <option value="contact">Contact info</option>
+            <option value="api_key">API Key</option>
+          </select>
+          <input id="vDomain" class="field" placeholder="Domain (e.g. dash.cloudflare.com)" autocomplete="off">
+          <input id="vLabel" class="field" placeholder="Label" autocomplete="off">
+          <input id="vUser" class="field" placeholder="Username or email" autocomplete="off">
+          <input id="vPass" class="field" type="password" placeholder="Password or secret" autocomplete="off">
+          <button class="btn sm solid sq" type="submit">Encrypt &amp; save</button>
+        </form>
+        <div id="vaultList" class="group"></div>
       </div>
     </div>
   </aside>
 </main>
 
-<!-- Save Taught Skill Modal -->
+<!-- Save Skill Modal -->
 <div id="saveSkillModal" class="modal-bg">
   <div class="modal">
-    <h3>Save Learned Skill</h3>
-    <div class="card-sub">Compiles instantaneously into portable <code>SKILL.md</code> + fast-replay <code>recipe.json</code>.</div>
+    <h3>Save learned skill</h3>
+    <div class="row-sub">Compiles immediately into portable <code>SKILL.md</code> and fast-replay <code>recipe.json</code>.</div>
     <input id="skName" class="field" placeholder="Skill name (e.g. Export Stripe Invoices)" autocomplete="off">
-    <input id="skDesc" class="field" placeholder="Short description (optional)" autocomplete="off">
-    <div id="skStepsPreview" class="step-preview"></div>
-    <div class="card-row" style="justify-content:flex-end;">
-      <button class="btn" id="skCancelBtn">Keep Recording</button>
-      <button class="btn blue" id="skConfirmSaveBtn">Save SKILL.md</button>
+    <input id="skDesc" class="field" placeholder="Description (optional)" autocomplete="off">
+    <div id="skStepsPreview" class="step-list"></div>
+    <div class="row-top" style="justify-content:flex-end;">
+      <button class="btn" id="skCancelBtn">Keep recording</button>
+      <button class="btn solid" id="skConfirmSaveBtn">Save skill</button>
     </div>
   </div>
 </div>
 
-<!-- Inspect / Create Manual Skill Modal -->
+<!-- View / Create Skill Modal -->
 <div id="skillViewModal" class="modal-bg">
   <div class="modal">
-    <div class="card-row">
+    <div class="row-top">
       <h3 id="svTitle">Skill</h3>
-      <button class="btn sm" id="svCloseBtn">Close</button>
+      <button class="icon-btn" id="svCloseBtn" aria-label="Close">×</button>
     </div>
     <input id="svNameInput" class="field" placeholder="Skill name" style="display:none;">
-    <textarea id="svCode" class="field" style="min-height:240px;"></textarea>
-    <div class="card-row" style="justify-content:flex-end;">
+    <textarea id="svCode" class="field"></textarea>
+    <div class="row-top" style="justify-content:flex-end;">
       <button class="btn sm" id="svCopyBtn">Copy SKILL.md</button>
-      <button class="btn sm blue" id="svSaveBtn" style="display:none;">Save Skill</button>
+      <button class="btn sm solid" id="svSaveBtn" style="display:none;">Save</button>
     </div>
   </div>
 </div>
@@ -432,32 +602,40 @@
 <!-- New Routine Modal -->
 <div id="routineModal" class="modal-bg">
   <div class="modal">
-    <h3>Schedule a Routine</h3>
-    <input id="rtName" class="field" placeholder="Name (e.g. Daily Competitor Check)" autocomplete="off">
+    <h3>New routine</h3>
+    <input id="rtName" class="field" placeholder="Name (e.g. Daily competitor check)" autocomplete="off">
     <input id="rtSched" class="field" value="0 9 * * 1-5" placeholder="Cron (e.g. 15 16 * * 1-5 or @daily)" autocomplete="off">
-    <select id="rtSkill" class="field"><option value="">-- Run a learned skill (optional) --</option></select>
-    <input id="rtURL" class="field" placeholder="OR open URL (e.g. https://karpat.cloud)" autocomplete="off">
-    <input id="rtCmd" class="field" placeholder="OR shell command (if --allow-exec)" autocomplete="off">
-    <div class="card-row" style="justify-content:flex-end;">
+    <select id="rtSkill" class="field"><option value="">Run a learned skill (optional)</option></select>
+    <input id="rtURL" class="field" placeholder="Or open URL (e.g. https://karpat.cloud)" autocomplete="off">
+    <input id="rtCmd" class="field" placeholder="Or shell command" autocomplete="off">
+    <div class="row-top" style="justify-content:flex-end;">
       <button class="btn" id="rtCancelBtn">Cancel</button>
-      <button class="btn blue" id="rtSaveBtn">Create Routine</button>
+      <button class="btn solid" id="rtSaveBtn">Create</button>
     </div>
   </div>
 </div>
 
+<div id="toast"></div>
+
 <script>
 const $ = id => document.getElementById(id);
-const hdr = $('hdr'), liveDot = $('liveDot'), modeBadge = $('modeBadge');
-const takeoverBtn = $('takeoverBtn'), urlInput = $('urlInput'), screenImg = $('screen');
+const liveDot = $('liveDot'), metaChip = $('metaChip'), pauseBtn = $('pauseBtn');
+const urlInput = $('urlInput'), screenImg = $('screen'), frameShell = $('frameShell');
 const wrap = $('wrap'), ptr = $('ptr'), hl = $('hl'), logEl = $('log');
-const teachBanner = $('teachBanner'), approvalBanner = $('approvalBanner'), stopBanner = $('stopBanner');
-const drawer = $('drawer');
+const approvalBanner = $('approvalBanner'), stopBanner = $('stopBanner'), drawer = $('drawer');
 
-let humanHeld = false, teaching = false, teachStartMs = 0, teachTimer = null;
-let vw = 1280, vh = 800, currentPendingApproval = null;
-let libCategory = 'all', cachedSkills = [];
+let humanHeld = false, teaching = false, vw = 1280, vh = 800;
+let currentPendingApproval = null, libCategory = 'all', cachedSkills = [];
+let pendingSteerImage = null; // { filename, mime, data_b64, previewUrl }
 
 function esc(s) { return String(s||'').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => t.classList.remove('show'), 2600);
+}
 async function api(path, method='GET', body=null) {
   const opts = { method, headers: {} };
   if (body !== null) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
@@ -465,7 +643,7 @@ async function api(path, method='GET', body=null) {
   return r.json();
 }
 
-// Stream (instant first paint via /frame.jpg, then upgrade to adaptive /stream MJPEG)
+// Stream (instant first paint via /frame.jpg -> adaptive /stream MJPEG)
 function connectStream() {
   screenImg.onload = () => {
     liveDot.classList.add('live');
@@ -479,37 +657,30 @@ function connectStream() {
 }
 connectStream();
 
-// Mode UI
 function updateModeUI() {
-  hdr.classList.toggle('teaching', teaching);
-  hdr.classList.toggle('human-control', !teaching && humanHeld);
-  wrap.classList.toggle('recording', teaching);
-  wrap.classList.toggle('interactive', !teaching && humanHeld);
-  teachBanner.classList.toggle('show', teaching);
-
+  frameShell.classList.toggle('recording', teaching);
+  frameShell.classList.toggle('interactive', false);
   if (teaching) {
-    modeBadge.textContent = 'Recording skill';
-    takeoverBtn.textContent = 'Teaching...';
-    takeoverBtn.className = 'btn red';
-    $('teachBtn').innerHTML = '<span class="rec-dot"></span> Stop &amp; Save';
-  } else if (humanHeld) {
-    modeBadge.textContent = 'You have control';
-    takeoverBtn.textContent = 'Hand Back';
-    takeoverBtn.className = 'btn green';
-    $('teachBtn').innerHTML = '<span class="rec-dot"></span> Teach a Skill';
+    $('teachBtn').innerHTML = '<span class="rec-dot"></span> Stop &amp; save';
   } else {
-    modeBadge.textContent = 'Agent driving';
-    takeoverBtn.textContent = 'Take Over';
-    takeoverBtn.className = 'btn blue';
-    $('teachBtn').innerHTML = '<span class="rec-dot"></span> Teach a Skill';
+    $('teachBtn').innerHTML = '<span class="rec-dot"></span> Teach a skill';
+  }
+  if (humanHeld && !teaching) {
+    pauseBtn.className = 'btn sm green';
+    pauseBtn.textContent = 'Resume agent';
+    pauseBtn.title = 'Agent paused — click to resume';
+  } else {
+    pauseBtn.className = 'btn icon-only';
+    pauseBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="4" y="3" width="2.6" height="10" rx="1" fill="currentColor"/><rect x="9.4" y="3" width="2.6" height="10" rx="1" fill="currentColor"/></svg>';
+    pauseBtn.title = 'Pause agent (you can always click and type directly anytime)';
   }
 }
 
-// Drawer tabs & mobile toggle
 $('drawerBtn').onclick = () => {
   if (window.innerWidth <= 860) drawer.classList.toggle('mobile-open');
   else drawer.classList.toggle('collapsed');
 };
+
 document.querySelectorAll('.tab').forEach(btn => {
   btn.onclick = () => {
     document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -523,19 +694,19 @@ document.querySelectorAll('.tab').forEach(btn => {
   };
 });
 
-// Log & pointer
 function renderActions(actions) {
   logEl.innerHTML = '';
   const items = (actions || []).slice(-80).reverse();
-  if (!items.length) { logEl.innerHTML = '<div class="empty">Waiting for agent or human actions...</div>'; return; }
+  if (!items.length) { logEl.innerHTML = '<div class="empty">Activity appears here as the agent works.</div>'; return; }
   for (const a of items) {
     const d = document.createElement('div');
-    d.className = 'entry' + (a.stop_class ? ' warn' : '');
+    d.className = 'act' + (a.stop_class ? ' warn' : '');
     const ts = new Date(a.t * 1000).toTimeString().slice(0, 8);
     d.innerHTML = `<span class="ts">${ts}</span>${esc(a.text)}`;
     logEl.appendChild(d);
   }
 }
+
 function showPointer(box) {
   if (!box || !screenImg.clientWidth) return;
   const sx = screenImg.clientWidth / vw, sy = screenImg.clientHeight / vh;
@@ -546,7 +717,7 @@ function showPointer(box) {
   hl.style.width = Math.max(4, box.w * sx) + 'px'; hl.style.height = Math.max(4, box.h * sy) + 'px';
   hl.style.opacity = '1';
   clearTimeout(window._pt);
-  window._pt = setTimeout(() => { ptr.style.opacity = '0'; hl.style.opacity = '0'; }, 1600);
+  window._pt = setTimeout(() => { ptr.style.opacity = '0'; hl.style.opacity = '0'; }, 1500);
 }
 
 function updateApprovalUI(list) {
@@ -566,9 +737,8 @@ async function pollState() {
     if (!d.ok) return;
     if (d.vw && d.vh) { vw = d.vw; vh = d.vh; }
     if (d.url && document.activeElement !== urlInput) urlInput.value = d.url;
-    $('metaInfo').textContent = `${d.rss_mb || 0} MB`;
     const modeName = (d.desktop && d.desktop.running) ? 'Desktop' : 'Browser';
-    $('profileChip').textContent = `${modeName} · ${d.profile || 'default'} · ${d.rss_mb || 0} MB`;
+    metaChip.textContent = `${modeName} · ${d.rss_mb || 0} MB`;
     humanHeld = !!d.held;
     teaching = !!(d.recording && d.recording.active);
     if (teaching) {
@@ -579,7 +749,7 @@ async function pollState() {
     renderActions(d.actions);
     updateApprovalUI(d.pending_approvals);
     if (d.stop_class && d.stop_class !== 'approval_required') {
-      stopBanner.innerHTML = `<span><strong>STOP [${esc(d.stop_class)}]:</strong> ${esc(d.stop_reason)} — Click <strong>Take Over</strong> to complete safely.</span>`;
+      stopBanner.innerHTML = `<span><strong>Your turn (${esc(d.stop_class)}):</strong> ${esc(d.stop_reason)} — Click directly on the screen to complete it.</span>`;
       stopBanner.classList.add('show');
     } else {
       stopBanner.classList.remove('show');
@@ -598,9 +768,8 @@ es.onmessage = e => {
   } catch {}
 };
 
-// Navigation & Take Over
-takeoverBtn.onclick = async () => {
-  if (teaching) { openSaveSkillModal(); return; }
+// Optional pause/resume agent toggle (direct click/type/scroll works ALWAYS!)
+pauseBtn.onclick = async () => {
   await api('/cmd', 'POST', { cmd: humanHeld ? 'handback' : 'takeover' });
   pollState();
 };
@@ -608,23 +777,146 @@ $('urlForm').onsubmit = async e => {
   e.preventDefault();
   const u = urlInput.value.trim();
   if (u) await api('/input', 'POST', { kind: 'navigate', url: u });
+  urlInput.blur();
   pollState();
 };
 $('backBtn').onclick = () => api('/input', 'POST', { kind: 'back' });
 $('fwdBtn').onclick = () => api('/input', 'POST', { kind: 'forward' });
 $('reloadBtn').onclick = () => api('/input', 'POST', { kind: 'reload' });
-$('snapBtn').onclick = () => api('/input', 'POST', { kind: 'refresh_frame' });
-
-$('steerForm').onsubmit = async e => {
-  e.preventDefault();
-  const n = $('steerInput').value.trim();
-  if (!n) return;
-  $('steerInput').value = '';
-  await api('/cmd', 'POST', { cmd: 'steer', args: [n] });
+$('snapBtn').onclick = async () => {
+  await api('/cmd', 'POST', { cmd: 'shot' });
+  toast('Screenshot saved to Files');
   pollState();
 };
 
-// Live mouse & keyboard pass-through when humanHeld or teaching
+// --- Image & Text Clipboard Paste + Drag & Drop ---
+function fileToPayload(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const comma = dataUrl.indexOf(',');
+      resolve({
+        filename: file.name || 'pasted-image.png',
+        mime: file.type || 'image/png',
+        data_b64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl,
+        previewUrl: dataUrl,
+      });
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function sendImageToBrowser(file) {
+  const p = await fileToPayload(file);
+  toast('Pasting image...');
+  const res = await api('/input/paste-image', 'POST', {
+    filename: p.filename,
+    mime: p.mime,
+    data_b64: p.data_b64,
+    attach_to_steer: false,
+  });
+  if (res.ok) toast(res.message || 'Image pasted');
+  else toast(res.error || 'Image paste failed');
+  pollState();
+}
+
+async function stageImageForSteer(file) {
+  const p = await fileToPayload(file);
+  pendingSteerImage = p;
+  $('steerThumb').src = p.previewUrl;
+  $('steerAttachName').textContent = p.filename;
+  $('steerAttachBar').classList.add('show');
+}
+
+$('steerClearImg').onclick = () => {
+  pendingSteerImage = null;
+  $('steerAttachBar').classList.remove('show');
+};
+$('steerPickImg').onclick = () => $('steerImgPicker').click();
+$('steerImgPicker').onchange = e => {
+  if (e.target.files && e.target.files[0]) stageImageForSteer(e.target.files[0]);
+  e.target.value = '';
+};
+$('pasteImgBtn').onclick = () => $('hiddenImgPicker').click();
+$('hiddenImgPicker').onchange = e => {
+  if (e.target.files && e.target.files[0]) sendImageToBrowser(e.target.files[0]);
+  e.target.value = '';
+};
+
+// Global Ctrl+V handler:
+// - If focus is in Steer box and clipboard has an image -> attach to Steer!
+// - Otherwise if clipboard has an image -> paste directly into remote computer + save to Files!
+// - If humanHeld/teaching and clipboard has text (and focus isn't in another local input) -> type into remote browser!
+window.addEventListener('paste', async e => {
+  const dt = e.clipboardData;
+  if (!dt) return;
+  const active = document.activeElement;
+  const inSteer = active === $('steerInput');
+  const inLocalInput = active && ['INPUT', 'TEXTAREA'].includes(active.tagName) && !inSteer;
+
+  let imgFile = null;
+  for (const item of (dt.items || [])) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      imgFile = item.getAsFile();
+      break;
+    }
+  }
+  if (imgFile) {
+    e.preventDefault();
+    if (inSteer) await stageImageForSteer(imgFile);
+    else await sendImageToBrowser(imgFile);
+    return;
+  }
+
+  if (!inLocalInput && !inSteer) {
+    const text = dt.getData('text/plain');
+    if (text) {
+      e.preventDefault();
+      await api('/input', 'POST', { kind: 'type', text });
+      toast('Pasted text');
+    }
+  }
+});
+
+// Drag & Drop image directly onto the live screen
+wrap.addEventListener('dragover', e => { e.preventDefault(); $('dropOverlay').classList.add('show'); });
+wrap.addEventListener('dragleave', e => { if (!wrap.contains(e.relatedTarget)) $('dropOverlay').classList.remove('show'); });
+wrap.addEventListener('drop', async e => {
+  e.preventDefault();
+  $('dropOverlay').classList.remove('show');
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f && f.type.startsWith('image/')) await sendImageToBrowser(f);
+});
+
+// Steer submit (supports text, image, or text + image!)
+$('steerForm').onsubmit = async e => {
+  e.preventDefault();
+  const n = $('steerInput').value.trim();
+  if (!n && !pendingSteerImage) return;
+  $('steerInput').value = '';
+  if (pendingSteerImage) {
+    const img = pendingSteerImage;
+    pendingSteerImage = null;
+    $('steerAttachBar').classList.remove('show');
+    await api('/input/paste-image', 'POST', {
+      filename: img.filename,
+      mime: img.mime,
+      data_b64: img.data_b64,
+      attach_to_steer: true,
+      steer_note: n,
+    });
+    toast('Image & note sent to agent');
+  } else {
+    await api('/cmd', 'POST', { cmd: 'steer', args: [n] });
+    toast('Steer note queued');
+  }
+  pollState();
+};
+
+// Always-live direct pointer & keyboard pass-through (zero Take Over button required!)
+// Forwards real throttled mousemove + real mousedown + real mouseup for natural human interaction.
 function toViewportXY(e) {
   const r = screenImg.getBoundingClientRect();
   return {
@@ -632,28 +924,39 @@ function toViewportXY(e) {
     y: Math.max(0, Math.min(vh, (e.clientY - r.top) * (vh / r.height))),
   };
 }
-screenImg.addEventListener('click', e => {
-  if (!humanHeld && !teaching) return;
-  wrap.focus();
+let lastMoveTs = 0, mouseDownActive = false;
+screenImg.addEventListener('mousemove', e => {
+  const now = performance.now();
+  if (now - lastMoveTs < 45) return;
+  lastMoveTs = now;
   const pt = toViewportXY(e);
-  api('/input', 'POST', { kind: 'click', x: pt.x, y: pt.y, button: 'left', clickCount: e.detail || 1 });
-  setTimeout(pollState, 300);
+  api('/input', 'POST', { kind: 'mousemove', x: pt.x, y: pt.y });
 });
-screenImg.addEventListener('contextmenu', e => {
-  if (!humanHeld && !teaching) return;
+screenImg.addEventListener('mousedown', e => {
   e.preventDefault();
+  wrap.focus();
+  mouseDownActive = true;
   const pt = toViewportXY(e);
-  api('/input', 'POST', { kind: 'click', x: pt.x, y: pt.y, button: 'right', clickCount: 1 });
+  const btn = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
+  api('/input', 'POST', { kind: 'mousedown', x: pt.x, y: pt.y, button: btn, clickCount: e.detail || 1 });
 });
+window.addEventListener('mouseup', e => {
+  if (!mouseDownActive) return;
+  mouseDownActive = false;
+  const pt = toViewportXY(e);
+  const btn = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
+  api('/input', 'POST', { kind: 'mouseup', x: pt.x, y: pt.y, button: btn, clickCount: e.detail || 1 });
+  setTimeout(pollState, 250);
+});
+screenImg.addEventListener('contextmenu', e => e.preventDefault());
 screenImg.addEventListener('wheel', e => {
-  if (!humanHeld && !teaching) return;
   e.preventDefault();
   const pt = toViewportXY(e);
   api('/input', 'POST', { kind: 'wheel', x: pt.x, y: pt.y, deltaX: e.deltaX, deltaY: e.deltaY });
 }, { passive: false });
 wrap.addEventListener('keydown', e => {
-  if (!humanHeld && !teaching) return;
   if (['Shift','Control','Alt','Meta'].includes(e.key)) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') return;
   e.preventDefault();
   let mods = 0;
   if (e.altKey) mods |= 1;
@@ -667,18 +970,17 @@ wrap.addEventListener('keydown', e => {
   }
 });
 
-// --- Teach a Skill ---
+// Teach a skill
 async function openSaveSkillModal() {
   const st = await api('/teach/status');
   const steps = (st.recording && st.recording.preview_steps) || [];
   $('skName').value = '';
   $('skDesc').value = '';
   $('skStepsPreview').innerHTML = steps.length
-    ? steps.map(s => `<div class="step-row"><strong>${s.index}. ${esc(s.kind)}</strong> ${esc(s.label || s.url || s.note || s.key || '')} ${s.secret_redacted ? '<span class="tag ok">Vault Redacted</span>' : ''}</div>`).join('')
-    : '<div class="empty">No steps recorded yet — interact with the screen or add a note first.</div>';
+    ? steps.map(s => `<div class="step-item"><strong>${s.index}. ${esc(s.kind)}</strong> ${esc(s.label || s.url || s.note || s.key || '')} ${s.secret_redacted ? '<span class="quiet-badge ok">Redacted</span>' : ''}</div>`).join('')
+    : '<div class="empty">No steps yet — click around or add a note first.</div>';
   $('saveSkillModal').classList.add('open');
 }
-
 $('teachBtn').onclick = async () => {
   if (teaching) { openSaveSkillModal(); return; }
   await api('/teach/start', 'POST');
@@ -686,22 +988,25 @@ $('teachBtn').onclick = async () => {
 };
 $('teachStopBtn').onclick = openSaveSkillModal;
 $('teachDiscardBtn').onclick = async () => { await api('/teach/discard', 'POST'); pollState(); };
-$('teachNoteBtn').onclick = async () => {
+$('teachNoteInput').addEventListener('keydown', async e => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
   const note = $('teachNoteInput').value.trim();
   if (!note) return;
   $('teachNoteInput').value = '';
   await api('/teach/note', 'POST', { note });
+  toast('Step note added');
   pollState();
-};
+});
 $('skCancelBtn').onclick = () => $('saveSkillModal').classList.remove('open');
 $('skConfirmSaveBtn').onclick = async () => {
   const res = await api('/teach/stop', 'POST', { name: $('skName').value.trim(), description: $('skDesc').value.trim() });
   $('saveSkillModal').classList.remove('open');
-  if (!res.ok) alert(res.error || 'Could not save skill');
-  else { pollState(); loadSkills(); }
+  if (!res.ok) toast(res.error || 'Could not save skill');
+  else { toast('Saved SKILL.md'); pollState(); loadSkills(); }
 };
 
-// --- Approvals ---
+// Approvals
 async function resolveApr(decision) {
   if (!currentPendingApproval) return;
   await api('/approvals/' + encodeURIComponent(currentPendingApproval.id), 'POST', { decision });
@@ -712,148 +1017,141 @@ $('aprAlwaysBtn').onclick = () => resolveApr('always_allow');
 $('aprTakeoverBtn').onclick = () => resolveApr('takeover');
 $('aprDenyBtn').onclick = () => resolveApr('deny');
 
-// --- Skills Tab ---
+// Skills Tab
 async function loadSkills() {
   const d = await api('/skills');
   cachedSkills = (d && d.skills) || [];
   const el = $('skillsList');
   if (!cachedSkills.length) {
-    el.innerHTML = '<div class="empty">No skills yet.<br>Click <strong>Teach a Skill</strong> below the screen and demonstrate any task once!</div>';
+    el.innerHTML = '<div class="empty">No skills yet.<br>Click <strong>Teach a skill</strong> below the screen and show the agent once.</div>';
     return;
   }
-  el.innerHTML = cachedSkills.map(sk => `
-    <div class="card">
-      <div class="card-row">
-        <span class="card-title">${esc(sk.name)}</span>
-        <span class="tag blue">${esc(sk.source || 'teach')} · ${(sk.steps||[]).length} steps</span>
+  el.innerHTML = '<div class="group">' + cachedSkills.map(sk => `
+    <div class="row">
+      <div class="row-top">
+        <span class="row-title">${esc(sk.name)}</span>
+        <span class="quiet-badge">${(sk.steps||[]).length} steps</span>
       </div>
-      <div class="card-sub">${esc(sk.description || sk.slug)}</div>
-      <div class="card-row" style="justify-content:flex-start;gap:6px;margin-top:2px;">
-        <button class="btn sm green" onclick="runSkill('${esc(sk.slug)}')">&#9654; Run</button>
+      <div class="row-sub">${esc(sk.description || sk.slug)}</div>
+      <div class="row-actions">
+        <button class="btn sm solid" onclick="runSkill('${esc(sk.slug)}')">Run</button>
         <button class="btn sm" onclick="viewSkill('${esc(sk.slug)}')">SKILL.md</button>
-        <button class="btn sm red" onclick="delSkill('${esc(sk.slug)}')">Delete</button>
+        <button class="btn sm danger-soft" onclick="delSkill('${esc(sk.slug)}')">Delete</button>
       </div>
     </div>
-  `).join('');
+  `).join('') + '</div>';
 }
 window.runSkill = async slug => {
   const r = await api('/skills/' + encodeURIComponent(slug) + '/run', 'POST');
   pollState();
-  if (!r.ok) alert(r.out || 'Skill replay paused');
+  toast(r.ok ? 'Skill completed' : (r.out || 'Skill paused'));
 };
 window.viewSkill = async slug => {
   const d = await api('/skills/' + encodeURIComponent(slug));
   if (!d.ok) return;
-  $('svTitle').textContent = d.skill.name + ' (SKILL.md)';
+  $('svTitle').textContent = d.skill.name;
   $('svNameInput').style.display = 'none';
   $('svSaveBtn').style.display = 'none';
   $('svCode').readOnly = true;
   $('svCode').value = d.skill.skill_md || '';
   $('skillViewModal').classList.add('open');
 };
-window.delSkill = async slug => {
-  await api('/skills/' + encodeURIComponent(slug), 'DELETE');
-  loadSkills();
-};
+window.delSkill = async slug => { await api('/skills/' + encodeURIComponent(slug), 'DELETE'); loadSkills(); };
 $('newManualSkillBtn').onclick = () => {
-  $('svTitle').textContent = 'Create Manual Skill';
+  $('svTitle').textContent = 'New skill';
   $('svNameInput').style.display = 'block';
   $('svNameInput').value = '';
   $('svSaveBtn').style.display = 'inline-flex';
   $('svCode').readOnly = false;
-  $('svCode').value = '# My Custom Skill\n\n1. Open https://example.com\n2. Snapshot and click Sign in\n';
+  $('svCode').value = '# Custom Skill\n\n1. Open https://example.com\n2. Snapshot and click Sign in\n';
   $('skillViewModal').classList.add('open');
 };
 $('svCloseBtn').onclick = () => $('skillViewModal').classList.remove('open');
-$('svCopyBtn').onclick = () => navigator.clipboard && navigator.clipboard.writeText($('svCode').value);
+$('svCopyBtn').onclick = () => { navigator.clipboard && navigator.clipboard.writeText($('svCode').value); toast('Copied SKILL.md'); };
 $('svSaveBtn').onclick = async () => {
   const name = $('svNameInput').value.trim();
-  if (!name) return alert('Enter a skill name');
+  if (!name) return toast('Enter a skill name');
   await api('/skills', 'POST', { name, skill_md: $('svCode').value });
   $('skillViewModal').classList.remove('open');
   loadSkills();
 };
 
-// --- Routines Tab ---
+// Routines Tab
 async function loadRoutines() {
   const d = await api('/routines');
   const list = (d && d.routines) || [];
   const el = $('routinesList');
   if (!list.length) {
-    el.innerHTML = '<div class="empty">No scheduled routines yet.<br>Schedule any learned skill or command on a cron.</div>';
+    el.innerHTML = '<div class="empty">No routines yet.<br>Schedule any learned skill or check on a cron.</div>';
     return;
   }
-  el.innerHTML = list.map(rt => `
-    <div class="card">
-      <div class="card-row">
-        <span class="card-title">${esc(rt.name)}</span>
+  el.innerHTML = '<div class="group">' + list.map(rt => `
+    <div class="row">
+      <div class="row-top">
+        <span class="row-title">${esc(rt.name)}</span>
         <label class="switch">
           <input type="checkbox" ${rt.enabled ? 'checked' : ''} onchange="toggleRoutine('${esc(rt.id)}', this.checked)">
           <span class="slider"></span>
         </label>
       </div>
-      <div class="card-sub"><code>${esc(rt.schedule)}</code> · ${esc(rt.skill_slug || rt.url || rt.command)}</div>
-      <div class="card-row">
-        <span class="tag ${rt.last_status === 'ok' ? 'ok' : (rt.last_status ? 'warn' : '')}">${rt.run_count ? 'Runs: ' + rt.run_count + ' (' + esc(rt.last_status) + ')' : 'Never run'}</span>
-        <div style="display:flex;gap:5px;">
-          <button class="btn sm" onclick="runRoutine('${esc(rt.id)}')">&#9654; Run</button>
-          <button class="btn sm red" onclick="delRoutine('${esc(rt.id)}')">Delete</button>
+      <div class="row-sub">${esc(rt.schedule)} · ${esc(rt.skill_slug || rt.url || rt.command)}</div>
+      <div class="row-top" style="margin-top:2px;">
+        <span class="quiet-badge ${rt.last_status === 'ok' ? 'ok' : (rt.last_status ? 'warn' : '')}">${rt.run_count ? 'Runs: ' + rt.run_count : 'Idle'}</span>
+        <div class="row-actions" style="margin:0;">
+          <button class="btn sm" onclick="runRoutine('${esc(rt.id)}')">Run</button>
+          <button class="btn sm danger-soft" onclick="delRoutine('${esc(rt.id)}')">Delete</button>
         </div>
       </div>
     </div>
-  `).join('');
+  `).join('') + '</div>';
 }
 window.toggleRoutine = async (id, enabled) => { await api('/routines/' + encodeURIComponent(id) + '/toggle', 'POST', { enabled }); };
-window.runRoutine = async id => { await api('/routines/' + encodeURIComponent(id) + '/run', 'POST'); loadRoutines(); pollState(); };
+window.runRoutine = async id => { await api('/routines/' + encodeURIComponent(id) + '/run', 'POST'); loadRoutines(); pollState(); toast('Routine triggered'); };
 window.delRoutine = async id => { await api('/routines/' + encodeURIComponent(id), 'DELETE'); loadRoutines(); };
 $('newRoutineBtn').onclick = async () => {
   await loadSkills();
-  $('rtSkill').innerHTML = '<option value="">-- Run a learned skill (optional) --</option>' +
+  $('rtSkill').innerHTML = '<option value="">Run a learned skill (optional)</option>' +
     cachedSkills.map(s => `<option value="${esc(s.slug)}">${esc(s.name)}</option>`).join('');
   $('routineModal').classList.add('open');
 };
 $('rtCancelBtn').onclick = () => $('routineModal').classList.remove('open');
 $('rtSaveBtn').onclick = async () => {
   const r = await api('/routines', 'POST', {
-    name: $('rtName').value.trim(),
-    schedule: $('rtSched').value.trim(),
-    skill_slug: $('rtSkill').value,
-    url: $('rtURL').value.trim(),
-    command: $('rtCmd').value.trim(),
-    enabled: true,
+    name: $('rtName').value.trim(), schedule: $('rtSched').value.trim(),
+    skill_slug: $('rtSkill').value, url: $('rtURL').value.trim(), command: $('rtCmd').value.trim(), enabled: true,
   });
-  if (!r.ok) return alert(r.error || 'Failed to schedule routine');
+  if (!r.ok) return toast(r.error || 'Could not create routine');
   $('routineModal').classList.remove('open');
   loadRoutines();
 };
 
-// --- Library Tab ---
+// Files / Library Tab
 async function loadLibrary() {
   const q = encodeURIComponent($('libSearch').value.trim());
   const d = await api(`/library?category=${encodeURIComponent(libCategory)}&q=${q}`);
   const items = (d && d.artifacts) || [];
   const el = $('libraryList');
   if (!items.length) {
-    el.innerHTML = '<div class="empty">Screenshots, downloads, and agent files in workspace appear here automatically.</div>';
+    el.innerHTML = '<div class="empty">Screenshots, pasted images, and workspace files show up here.</div>';
     return;
   }
-  el.innerHTML = items.map(it => `
-    <div class="card">
-      <div class="card-row">
-        <span class="card-title">${esc(it.name)}</span>
-        <span class="tag">${esc(it.category)}</span>
+  el.innerHTML = '<div class="group">' + items.map(it => `
+    <div class="row">
+      <div class="row-top">
+        <span class="row-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(it.name)}</span>
+        <span class="quiet-badge">${esc(it.category)}</span>
       </div>
-      <div class="card-sub">${esc(it.path)} · ${Math.max(1, Math.round(it.size_bytes/1024))} KB</div>
-      <div class="card-row" style="justify-content:flex-start;gap:6px;">
-        <a class="btn sm" target="_blank" href="/library/file?path=${encodeURIComponent(it.path)}">Open</a>
-        <a class="btn sm" href="/library/file?path=${encodeURIComponent(it.path)}&download=1">Download</a>
+      <div class="row-sub">${esc(it.path)} · ${Math.max(1, Math.round(it.size_bytes/1024))} KB</div>
+      <div class="row-actions">
+        <a class="btn sm" target="_blank" href="/library/file?path=${encodeURIComponent(it.path)}" style="text-decoration:none;">Open</a>
+        <a class="btn sm" href="/library/file?path=${encodeURIComponent(it.path)}&download=1" style="text-decoration:none;">Download</a>
       </div>
     </div>
-  `).join('');
+  `).join('') + '</div>';
 }
-document.querySelectorAll('#libFilters .fpill').forEach(b => {
+document.querySelectorAll('#libFilters button').forEach(b => {
   b.onclick = () => {
-    document.querySelectorAll('#libFilters .fpill').forEach(x => x.classList.remove('active'));
+    document.querySelectorAll('#libFilters button').forEach(x => x.classList.remove('active'));
     b.classList.add('active');
     libCategory = b.dataset.cat;
     loadLibrary();
@@ -861,7 +1159,7 @@ document.querySelectorAll('#libFilters .fpill').forEach(b => {
 });
 $('libSearch').oninput = () => loadLibrary();
 
-// --- Policy & Vault Tab ---
+// Safety & Vault Tab
 async function loadPolicy() {
   const d = await api('/policy');
   if (!d.ok) return;
@@ -871,32 +1169,23 @@ async function loadPolicy() {
     ...(d.policy.never_ask || []).map(r => ({...r, list: 'never_ask'})),
   ];
   $('rulesList').innerHTML = rows.length ? rows.map(r => `
-    <div class="card-row" style="padding:5px 7px;background:var(--bg);border-radius:7px;">
-      <div>
-        <span class="tag ${r.list === 'ask_first' ? 'warn' : 'ok'}">${r.list === 'ask_first' ? 'Ask first' : 'Never ask'}</span>
-        <span style="font-size:11.5px;margin-left:4px;">${esc(r.domain || '*')} · ${esc(r.action || '*')}</span>
+    <div class="row">
+      <div class="row-top">
+        <div>
+          <span class="quiet-badge ${r.list === 'ask_first' ? 'warn' : 'ok'}">${r.list === 'ask_first' ? 'Ask first' : 'Never ask'}</span>
+          <span style="margin-left:6px;font-size:12px;">${esc(r.domain || '*')} · ${esc(r.action || '*')}</span>
+        </div>
+        <button class="icon-btn" onclick="delRule('${esc(r.id)}')" aria-label="Remove">×</button>
       </div>
-      <button class="btn sm red" onclick="delRule('${esc(r.id)}')">&#215;</button>
     </div>
-  `).join('') : '<div class="card-sub">No custom exceptions yet.</div>';
+  `).join('') : '<div class="row"><div class="row-sub">No custom exceptions yet.</div></div>';
 }
-$('reviewModeSel').onchange = async () => {
-  await api('/policy/mode', 'POST', { mode: $('reviewModeSel').value });
-  loadPolicy();
-};
-$('addRuleToggleBtn').onclick = () => {
-  const f = $('ruleForm');
-  f.style.display = f.style.display === 'none' ? 'flex' : 'none';
-};
+$('reviewModeSel').onchange = async () => { await api('/policy/mode', 'POST', { mode: $('reviewModeSel').value }); loadPolicy(); toast('Review mode updated'); };
+$('addRuleToggleBtn').onclick = () => { const f = $('ruleForm'); f.style.display = f.style.display === 'none' ? 'flex' : 'none'; };
 $('ruleForm').onsubmit = async e => {
   e.preventDefault();
-  await api('/policy/rules', 'POST', {
-    list: $('ruleListSel').value,
-    domain: $('ruleDomain').value.trim(),
-    action: $('ruleAction').value.trim(),
-  });
-  $('ruleDomain').value = ''; $('ruleAction').value = '';
-  $('ruleForm').style.display = 'none';
+  await api('/policy/rules', 'POST', { list: $('ruleListSel').value, domain: $('ruleDomain').value.trim(), action: $('ruleAction').value.trim() });
+  $('ruleDomain').value = ''; $('ruleAction').value = ''; $('ruleForm').style.display = 'none';
   loadPolicy();
 };
 window.delRule = async id => { await api('/policy/rules/' + encodeURIComponent(id), 'DELETE'); loadPolicy(); };
@@ -905,29 +1194,28 @@ async function loadVault() {
   const d = await api('/vault');
   const items = (d && d.items) || [];
   $('vaultList').innerHTML = items.length ? items.map(it => `
-    <div class="card-row" style="padding:6px 8px;background:var(--bg);border-radius:7px;">
-      <div style="min-width:0;">
-        <div style="font-size:12px;font-weight:600;">${esc(it.label)} <span class="tag">${esc(it.kind)}</span></div>
-        <div class="card-sub">${esc(it.domain || '')} ${esc(it.username || it.email || '')} ${it.has_password || it.has_secret ? '· ••••••••' : ''}</div>
+    <div class="row">
+      <div class="row-top">
+        <div style="min-width:0;">
+          <div class="row-title">${esc(it.label)} <span class="quiet-badge">${esc(it.kind)}</span></div>
+          <div class="row-sub">${esc(it.domain || '')} ${esc(it.username || it.email || '')} ${it.has_password || it.has_secret ? '· ••••••••' : ''}</div>
+        </div>
+        <button class="icon-btn" onclick="delVault('${esc(it.id)}')" aria-label="Delete">×</button>
       </div>
-      <button class="btn sm red" onclick="delVault('${esc(it.id)}')">&#215;</button>
     </div>
-  `).join('') : '<div class="card-sub">Vault empty. Add logins so your agent can sign in securely via CDP autofill.</div>';
+  `).join('') : '<div class="row"><div class="row-sub">No saved logins yet. Stored encrypted on your VPS; autofilled directly without the LLM seeing passwords.</div></div>';
 }
-$('addVaultToggleBtn').onclick = () => {
-  const f = $('vaultForm');
-  f.style.display = f.style.display === 'none' ? 'flex' : 'none';
-};
+$('addVaultToggleBtn').onclick = () => { const f = $('vaultForm'); f.style.display = f.style.display === 'none' ? 'flex' : 'none'; };
 $('vaultForm').onsubmit = async e => {
   e.preventDefault();
   const kind = $('vKind').value;
   const payload = { kind, domain: $('vDomain').value.trim(), label: $('vLabel').value.trim(), username: $('vUser').value.trim() };
-  if (kind === 'api_key') payload.secret = $('vPass').value;
-  else payload.password = $('vPass').value;
+  if (kind === 'api_key') payload.secret = $('vPass').value; else payload.password = $('vPass').value;
   await api('/vault', 'POST', payload);
   $('vDomain').value = ''; $('vLabel').value = ''; $('vUser').value = ''; $('vPass').value = '';
   $('vaultForm').style.display = 'none';
   loadVault();
+  toast('Saved to encrypted vault');
 };
 window.delVault = async id => { await api('/vault/' + encodeURIComponent(id), 'DELETE'); loadVault(); };
 </script>

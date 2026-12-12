@@ -2,14 +2,43 @@ package cdp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 )
+
+func startInternalXvfb(xvfbBin string, width, height int) (string, *exec.Cmd, error) {
+	for dispNum := 90; dispNum <= 115; dispNum++ {
+		lockFile := fmt.Sprintf("/tmp/.X%d-lock", dispNum)
+		if _, err := os.Stat(lockFile); err == nil {
+			continue
+		}
+		disp := fmt.Sprintf(":%d", dispNum)
+		spec := fmt.Sprintf("%dx%dx24", width, height)
+		c := exec.Command(xvfbBin, disp, "-screen", "0", spec, "-nolisten", "tcp", "-ac")
+		c.Stdout = io.Discard
+		c.Stderr = io.Discard
+		if err := c.Start(); err != nil {
+			return "", nil, err
+		}
+		sock := fmt.Sprintf("/tmp/.X11-unix/X%d", dispNum)
+		for i := 0; i < 20; i++ {
+			if _, err := os.Stat(sock); err == nil {
+				return disp, c, nil
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		_ = c.Process.Kill()
+		_, _ = c.Process.Wait()
+	}
+	return "", nil, fmt.Errorf("no free Xvfb display available")
+}
 
 // InspectedElement holds exact DOM/AX semantics for a human click or keystroke during "Teach a Skill".
 type InspectedElement struct {
@@ -454,4 +483,115 @@ func (b *Browser) ActiveRefEntry(ref string) (string, string, bool) {
 		return e.Role, e.Name, true
 	}
 	return "", "", false
+}
+
+// PasteImage pastes a clipboard image into the live page:
+// 1. Dispatches a synthetic ClipboardEvent('paste') with a real File blob onto document.activeElement
+//    (works natively in Notion, Gmail, X, Discord, GitHub, Slack, Google Docs, etc.).
+// 2. If the page also exposes a file input accepting images and no rich editor handled it, attaches
+//    the saved local VPS file directly via CDP DOM.setFileInputFiles.
+func (b *Browser) PasteImage(ctx context.Context, filename, mimeType string, data []byte, savedAbsPath string) (ActionOutcome, error) {
+	if filename == "" {
+		filename = "pasted-image.png"
+	}
+	if mimeType == "" {
+		mimeType = "image/png"
+	}
+	b64 := base64.StdEncoding.EncodeToString(data)
+	fnJSON, _ := json.Marshal(filename)
+	mimeJSON, _ := json.Marshal(mimeType)
+	b64JSON, _ := json.Marshal(b64)
+
+	js := fmt.Sprintf(`(() => {
+		try {
+			const bin = atob(%s);
+			const arr = new Uint8Array(bin.length);
+			for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+			const file = new File([arr], %s, { type: %s });
+			const dt = new DataTransfer();
+			dt.items.add(file);
+
+			const target = (document.activeElement && document.activeElement !== document.body)
+				? document.activeElement
+				: document.body;
+			const ev = new ClipboardEvent('paste', {
+				bubbles: true,
+				cancelable: true,
+				clipboardData: dt
+			});
+			const notCanceled = target.dispatchEvent(ev);
+
+			// Also try dropping onto a file input if the page didn't consume the paste event
+			let attachedInput = false;
+			if (notCanceled) {
+				const inputs = [...document.querySelectorAll('input[type="file"]')];
+				const match = inputs.find(el => !el.disabled && (!el.accept || /image|\*/i.test(el.accept)));
+				if (match) {
+					match.files = dt.files;
+					match.dispatchEvent(new Event('input', { bubbles: true }));
+					match.dispatchEvent(new Event('change', { bubbles: true }));
+					attachedInput = true;
+				}
+			}
+			return JSON.stringify({ pasted: true, consumed: !notCanceled, attachedInput });
+		} catch (e) {
+			return JSON.stringify({ pasted: false, error: String(e) });
+		}
+	})()`, string(b64JSON), string(fnJSON), string(mimeJSON))
+
+	resStr := b.evalString(ctx, js)
+	var res struct {
+		Pasted        bool   `json:"pasted"`
+		Consumed      bool   `json:"consumed"`
+		AttachedInput bool   `json:"attachedInput"`
+		Error         string `json:"error"`
+	}
+	_ = json.Unmarshal([]byte(resStr), &res)
+
+	// If page has a file input and JS couldn't assign .files, fall back to real CDP DOM.setFileInputFiles
+	if savedAbsPath != "" && !res.Consumed && !res.AttachedInput {
+		if docRaw, err := b.Call(ctx, "DOM.getDocument", map[string]any{"depth": 1}); err == nil {
+			var doc struct {
+				Root struct {
+					NodeID int `json:"nodeId"`
+				} `json:"root"`
+			}
+			if json.Unmarshal(docRaw, &doc) == nil && doc.Root.NodeID > 0 {
+				if qRaw, err := b.Call(ctx, "DOM.querySelector", map[string]any{
+					"nodeId":   doc.Root.NodeID,
+					"selector": `input[type="file"]`,
+				}); err == nil {
+					var q struct {
+						NodeID int `json:"nodeId"`
+					}
+					if json.Unmarshal(qRaw, &q) == nil && q.NodeID > 0 {
+						if _, err := b.Call(ctx, "DOM.setFileInputFiles", map[string]any{
+							"nodeId": q.NodeID,
+							"files":  []string{savedAbsPath},
+						}); err == nil {
+							res.AttachedInput = true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	time.Sleep(250 * time.Millisecond)
+	_, _ = b.CaptureFrame(ctx, 70)
+	u, t := b.PageInfo(ctx)
+	where := "saved to Files & dispatched paste event"
+	if res.Consumed {
+		where = "pasted into active editor"
+	} else if res.AttachedInput {
+		where = "attached to page file input"
+	}
+	return ActionOutcome{
+		Summary:   fmt.Sprintf("image %s (%d KB) %s", filename, max(1, len(data)/1024), where),
+		Changed:   true,
+		URL:       u,
+		Title:     t,
+		ViewportW: b.cfg.Width,
+		ViewportH: b.cfg.Height,
+	}, nil
 }

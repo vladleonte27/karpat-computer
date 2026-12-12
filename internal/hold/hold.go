@@ -14,8 +14,23 @@ type State struct {
 	held       bool
 	heldBy     string
 	heldSince  time.Time
+	humanUntil time.Time
 	steerNotes []string
 	changed    chan struct{}
+}
+
+// TouchHuman records direct live mouse/keyboard interaction from the human without requiring
+// an explicit Take Over button. Agent actions smoothly yield during the short grace window.
+func (s *State) TouchHuman(grace time.Duration) {
+	if grace <= 0 {
+		grace = 2500 * time.Millisecond
+	}
+	s.mu.Lock()
+	until := time.Now().Add(grace)
+	if until.After(s.humanUntil) {
+		s.humanUntil = until
+	}
+	s.mu.Unlock()
 }
 
 func New() *State {
@@ -97,23 +112,36 @@ func (s *State) WaitIfHeld(ctx context.Context, maxWait time.Duration) (time.Dur
 
 	for {
 		s.mu.Lock()
-		if !s.held {
+		now := time.Now()
+		if !s.held && !now.Before(s.humanUntil) {
 			s.mu.Unlock()
 			return time.Since(start), false, ""
 		}
 		who := s.heldBy
+		if who == "" {
+			who = "human"
+		}
 		ch := s.changed
+		graceRem := time.Until(s.humanUntil)
+		held := s.held
 		s.mu.Unlock()
 
 		rem := time.Until(deadline)
 		if rem <= 0 {
 			return time.Since(start), true, who
 		}
-		timer := time.NewTimer(rem)
+		waitFor := rem
+		if !held && graceRem > 0 && graceRem < waitFor {
+			waitFor = graceRem
+		}
+		timer := time.NewTimer(waitFor)
 		select {
 		case <-ch:
 			timer.Stop()
 		case <-timer.C:
+			if !held {
+				continue
+			}
 			return time.Since(start), true, who
 		case <-ctx.Done():
 			timer.Stop()

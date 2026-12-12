@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -43,9 +44,10 @@ func (s *Server) registerV2Routes(mux *http.ServeMux) {
 	mux.HandleFunc("/routines", s.requireAuth(s.handleRoutinesRoot))
 	mux.HandleFunc("/routines/", s.requireAuth(s.handleRoutineByID))
 
-	// Artifact library
+	// Artifact library & clipboard image paste
 	mux.HandleFunc("/library", s.requireAuth(s.handleLibraryList))
 	mux.HandleFunc("/library/file", s.requireAuth(s.handleLibraryFile))
+	mux.HandleFunc("/input/paste-image", s.requireAuth(s.handlePasteImage))
 
 	// Full Desktop mode (Xvfb + XFCE/Openbox + x11vnc WebSocket bridge)
 	mux.HandleFunc("/desktop/status", s.requireAuth(s.handleDesktopStatus))
@@ -537,6 +539,90 @@ func (s *Server) handleRoutineByID(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- Artifact Library handlers ---
+
+// handlePasteImage receives a clipboard/dropped image (PNG/JPEG/WebP/GIF), saves it in the
+// Artifact Library (uploads/), and either attaches it to a Steer note for the agent OR pastes
+// it directly into the live remote browser page.
+func (s *Server) handlePasteImage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false})
+		return
+	}
+	var req struct {
+		Filename      string `json:"filename"`
+		Mime          string `json:"mime"`
+		DataB64       string `json:"data_b64"`
+		AttachToSteer bool   `json:"attach_to_steer"`
+		SteerNote     string `json:"steer_note"`
+	}
+	// Cap upload at 16 MB encoded (~12 MB raw image)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid or oversized image payload"})
+		return
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.DataB64))
+	if err != nil || len(raw) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid base64 image"})
+		return
+	}
+	ext := ".png"
+	switch strings.ToLower(strings.TrimSpace(req.Mime)) {
+	case "image/jpeg", "image/jpg":
+		ext = ".jpg"
+	case "image/webp":
+		ext = ".webp"
+	case "image/gif":
+		ext = ".gif"
+	default:
+		req.Mime = "image/png"
+	}
+	baseName := fmt.Sprintf("paste-%s%s", time.Now().UTC().Format("20060102-150405"), ext)
+	if req.Filename != "" {
+		clean := filepath.Base(strings.TrimSpace(req.Filename))
+		if clean != "" && clean != "." && clean != ".." && len(clean) <= 64 {
+			baseName = fmt.Sprintf("%s-%s", time.Now().UTC().Format("150405"), clean)
+		}
+	}
+	relPath, err := s.library.SaveBytes(filepath.Join("uploads", baseName), raw)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	absPath, _ := s.library.ResolveSafe(relPath)
+
+	if req.AttachToSteer {
+		note := fmt.Sprintf("[attached image: %s]", absPath)
+		if t := strings.TrimSpace(req.SteerNote); t != "" {
+			note = t + " " + note
+		}
+		s.hold.AddSteer(note)
+		s.recordAction("steer.image", fmt.Sprintf("attached image (%s, %d KB) to agent steer", relPath, max(1, len(raw)/1024)), nil, "", "", "", "")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"rel_path": relPath,
+			"abs_path": absPath,
+			"message":  "Saved to Files and attached to agent steer",
+		})
+		return
+	}
+
+	msg := fmt.Sprintf("Saved %s (%d KB) to Files", relPath, max(1, len(raw)/1024))
+	if s.browser != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		out, err := s.browser.PasteImage(ctx, baseName, req.Mime, raw, absPath)
+		if err == nil {
+			msg = out.Summary
+			s.recordAction("human.paste_image", out.Summary, nil, out.URL, out.Title, "", "")
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"rel_path": relPath,
+		"abs_path": absPath,
+		"message":  msg,
+	})
+}
 
 func (s *Server) handleLibraryList(w http.ResponseWriter, r *http.Request) {
 	cat := r.URL.Query().Get("category")

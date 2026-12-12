@@ -77,6 +77,7 @@ type Browser struct {
 	cfg Config
 
 	cmd     *exec.Cmd
+	xvfbCmd *exec.Cmd
 	cdpPort int
 	conn    *ws.Conn
 	nextID  atomic.Int64
@@ -133,6 +134,20 @@ func Start(cfg Config) (*Browser, error) {
 		return nil, err
 	}
 
+	// Prefer real headful Chrome inside an isolated Xvfb display (like a real desktop VM)
+	// whenever Xvfb is installed on Linux. Real headful Chrome provides authentic window metrics,
+	// WebGL, and frame pacing so human verification & interactive web apps work seamlessly.
+	var ownXvfb *exec.Cmd
+	displayEnv := cfg.DisplayEnv
+	if displayEnv == "" {
+		if xvfbBin, err := exec.LookPath("Xvfb"); err == nil {
+			if disp, proc, err := startInternalXvfb(xvfbBin, cfg.Width, cfg.Height); err == nil {
+				displayEnv = disp
+				ownXvfb = proc
+			}
+		}
+	}
+
 	args := []string{
 		"--mute-audio",
 		"--no-first-run",
@@ -144,7 +159,6 @@ func Start(cfg Config) (*Browser, error) {
 		"--disable-client-side-phishing-detection",
 		"--disable-default-apps",
 		"--disable-dev-shm-usage",
-		"--disable-extensions",
 		"--disable-popup-blocking",
 		"--disable-sync",
 		"--metrics-recording-only",
@@ -156,40 +170,50 @@ func Start(cfg Config) (*Browser, error) {
 		"--user-data-dir=" + cfg.ProfileDir,
 		"about:blank",
 	}
-	if cfg.DisplayEnv == "" {
+	if displayEnv == "" {
 		args = append([]string{"--headless=new", "--disable-gpu"}, args...)
 	} else {
-		args = append([]string{"--ozone-platform=x11", "--window-position=0,0"}, args...)
+		args = append([]string{"--ozone-platform=x11", "--window-position=0,0", "--start-maximized"}, args...)
 	}
 	if os.Geteuid() == 0 {
 		args = append([]string{"--no-sandbox"}, args...)
 	}
 
 	cmd := exec.Command(chromeBin, args...)
-	if cfg.DisplayEnv != "" {
-		cmd.Env = append(os.Environ(), "DISPLAY="+cfg.DisplayEnv)
+	if displayEnv != "" {
+		cmd.Env = append(os.Environ(), "DISPLAY="+displayEnv)
 	}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
+		if ownXvfb != nil && ownXvfb.Process != nil {
+			_ = ownXvfb.Process.Kill()
+		}
 		return nil, fmt.Errorf("failed to start chrome (%s): %w", chromeBin, err)
 	}
 
 	wsURL, err := waitForPageTarget(port, 15*time.Second)
 	if err != nil {
 		_ = cmd.Process.Kill()
+		if ownXvfb != nil && ownXvfb.Process != nil {
+			_ = ownXvfb.Process.Kill()
+		}
 		return nil, err
 	}
 
 	conn, err := ws.Dial(wsURL, 10*time.Second)
 	if err != nil {
 		_ = cmd.Process.Kill()
+		if ownXvfb != nil && ownXvfb.Process != nil {
+			_ = ownXvfb.Process.Kill()
+		}
 		return nil, fmt.Errorf("cdp ws dial: %w", err)
 	}
 
 	b := &Browser{
 		cfg:       cfg,
 		cmd:       cmd,
+		xvfbCmd:   ownXvfb,
 		cdpPort:   port,
 		conn:      conn,
 		pending:   make(map[int64]chan rpcMsg),
@@ -954,6 +978,10 @@ func (b *Browser) Close() {
 	if b.cmd != nil && b.cmd.Process != nil {
 		_ = b.cmd.Process.Kill()
 		_, _ = b.cmd.Process.Wait()
+	}
+	if b.xvfbCmd != nil && b.xvfbCmd.Process != nil {
+		_ = b.xvfbCmd.Process.Kill()
+		_, _ = b.xvfbCmd.Process.Wait()
 	}
 	if strings.HasPrefix(filepath.Base(b.cfg.ProfileDir), "karpat-computer-profile-") {
 		_ = os.RemoveAll(b.cfg.ProfileDir)

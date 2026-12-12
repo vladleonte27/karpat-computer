@@ -31,7 +31,12 @@ detect_arch() {
   esac
 }
 
-echo "[1/4] Checking Chromium / Chrome..."
+echo "[1/4] Checking Chromium / Chrome & virtual display (Xvfb)..."
+if ! command -v Xvfb >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq xvfb x11-utils fonts-liberation curl ca-certificates >/dev/null 2>&1 || true
+fi
 if ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1 && ! command -v google-chrome >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq

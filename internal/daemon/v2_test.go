@@ -189,7 +189,28 @@ func TestV2TeachSkillVaultPolicyRoutinesLibraryAndMCP(t *testing.T) {
 	}
 	r.Body.Close()
 
-	// 6. MCP tools/list exposes v2 tools
+	// 6. Clipboard image paste (saved to Library + Steer attachment)
+	r = authReq(t, ts, "POST", "/input/paste-image", map[string]any{
+		"filename":        "demo.png",
+		"mime":            "image/png",
+		"data_b64":        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+		"attach_to_steer": true,
+		"steer_note":      "Use this banner",
+	})
+	if r.StatusCode != 200 {
+		t.Fatalf("paste-image status %d", r.StatusCode)
+	}
+	var pasteOut struct {
+		OK      bool   `json:"ok"`
+		RelPath string `json:"rel_path"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&pasteOut)
+	r.Body.Close()
+	if !pasteOut.OK || !strings.HasPrefix(pasteOut.RelPath, "uploads/") {
+		t.Fatalf("unexpected pasteOut: %+v", pasteOut)
+	}
+
+	// 7. MCP tools/list exposes v2 tools
 	r = authReq(t, ts, "POST", "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 	var mcpBuf bytes.Buffer
 	_, _ = mcpBuf.ReadFrom(r.Body)

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <clipPath id="kc-hc"><circle cx="95.3" cy="83.9" r="40.25"/><circle cx="143.9" cy="91.7" r="15.7"/></clipPath>
+    <mask id="kc-m" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="150">
+      <g fill="#fff"><circle cx="99.8" cy="74.75" r="49.4"/><circle cx="44.7" cy="94.0" r="29.05"/><circle cx="148.2" cy="90.6" r="31.8"/><path d="M44.7,123.05 C64,123.4 80,118 92,109 Q95.5,106.2 98.6,104.8 Q101.5,106.2 106.5,110.6 C118,120.2 132,122.6 148.2,122.4 L156,100 L40,100Z"/></g>
+      <g fill="#000" clip-path="url(#kc-hc)"><path d="M58,111.6 L95.4,78.4 Q103,71.4 110.6,76.8 L151,111.2 L170,112 L170,40 L40,40 L40,112Z"/></g>
+      <path d="M44.7,123.05 C64,123.4 80,118 92,109 Q95.5,106.2 98.6,104.8 Q101.5,106.2 106.5,110.6 C118,120.2 132,122.6 148.2,122.4 L148.2,150 L44.7,150Z" fill="#000"/>
+    </mask>
+    <linearGradient id="kc-top" x1="52" y1="0" x2="146" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#05080d"/><stop offset=".3" stop-color="#031232"/><stop offset=".6" stop-color="#1E5BFF"/><stop offset="1" stop-color="#68a8ff"/></linearGradient>
+    <linearGradient id="kc-left" x1="54" y1="66" x2="24" y2="122" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#05080d"/><stop offset=".5" stop-color="#3a4354"/><stop offset="1" stop-color="#9ca3b0"/></linearGradient>
+    <linearGradient id="kc-right" x1="142" y1="62" x2="166" y2="120" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#02133d"/><stop offset=".5" stop-color="#1E5BFF"/><stop offset="1" stop-color="#5ca4ff"/></linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#ffffff" stroke="#e4e6eb" stroke-width="4"/>
+  <g transform="translate(22, 42) scale(1.08)" mask="url(#kc-m)">
+    <circle cx="99.8" cy="74.75" r="49.4" fill="url(#kc-top)"/>
+    <circle cx="148.2" cy="90.6" r="31.8" fill="url(#kc-right)"/>
+    <circle cx="44.7" cy="94.0" r="29.05" fill="url(#kc-left)"/>
+  </g>
+</svg>

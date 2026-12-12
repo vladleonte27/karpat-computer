@@ -119,8 +119,13 @@ func MCPTools() []map[string]any {
 		},
 		{
 			"name":        "computer_shot",
-			"description": "Capture a JPEG screenshot fallback when accessibility refs cannot describe canvas/media visuals.",
-			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			"description": "Capture a JPEG screenshot and save it to Files/Library. Set include_image=false when running on a text-only LLM.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"include_image": map[string]any{"type": "boolean", "description": "Return inline JPEG image block (default true; set false for text-only models)"},
+				},
+			},
 		},
 		{
 			"name":        "computer_status",
@@ -426,12 +431,18 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		content := []map[string]any{
 			{"type": "text", "text": res.Out},
 		}
-		if b64, ok := res.Data["image_b64"].(string); ok && b64 != "" {
-			content = append(content, map[string]any{
-				"type":     "image",
-				"data":     b64,
-				"mimeType": "image/jpeg",
-			})
+		includeImg := true
+		if v, ok := p.Arguments["include_image"].(bool); ok {
+			includeImg = v
+		}
+		if includeImg {
+			if b64, ok := res.Data["image_b64"].(string); ok && b64 != "" {
+				content = append(content, map[string]any{
+					"type":     "image",
+					"data":     b64,
+					"mimeType": "image/jpeg",
+				})
+			}
 		}
 		writeJSON(w, http.StatusOK, mcpResponse{
 			JSONRPC: "2.0",
