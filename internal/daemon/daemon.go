@@ -1665,7 +1665,19 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		}
 		found, u, t := s.browser.WaitText(ctx, needle, 10*time.Second)
 		if !found {
-			return CmdResponse{OK: false, Out: fmt.Sprintf("timeout waiting for %q on %s", needle, u), Data: map[string]any{"url": u, "found": false}}
+			msg := fmt.Sprintf("timeout waiting for %q on %s", needle, u)
+			return CmdResponse{
+				OK:  false,
+				Out: msg,
+				Data: map[string]any{
+					"structured_error": true,
+					"code":             "timeout",
+					"timed_out":        true,
+					"url":              u,
+					"found":            false,
+					"error":            msg,
+				},
+			}
 		}
 		s.recordAction("wait", fmt.Sprintf("matched %q on %s", needle, u), nil, u, t, "", "")
 		return CmdResponse{OK: true, Out: fmt.Sprintf("matched %q on %s", needle, u), Data: map[string]any{"url": u, "found": true}}
@@ -1856,7 +1868,22 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		curURL, _ := s.browser.PageInfo(ctx)
 		secretVal, lbl, _, err := s.vault.ResolveForHost(args[1], args[2], curURL)
 		if err != nil {
-			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+			code := "no_match"
+			if strings.Contains(err.Error(), "vault_domain_mismatch") {
+				code = "domain_mismatch"
+			}
+			return CmdResponse{
+				OK:  false,
+				Out: "error: " + err.Error(),
+				Data: map[string]any{
+					"structured_error": true,
+					"code":             code,
+					"item":             args[1],
+					"field":            args[2],
+					"url":              curURL,
+					"error":            err.Error(),
+				},
+			}
 		}
 		enter, _ := opts["enter"].(bool)
 		out, err := s.browser.VaultFillRef(ctx, args[0], secretVal, lbl, enter)

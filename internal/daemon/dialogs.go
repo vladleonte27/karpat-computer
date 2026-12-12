@@ -396,7 +396,18 @@ func (s *Server) execVaultRequest(ctx context.Context, opts map[string]any) CmdR
 		return CmdResponse{OK: true, Out: "Dialog submitted.", Data: map[string]any{"values": res.Values, "dialog_id": p.req.ID}}
 	case <-timer.C:
 		s.recordAction("dialog.closed", "vault dialog timed out: "+label, nil, "", "", "", "")
-		return CmdResponse{OK: false, Out: fmt.Sprintf("timeout waiting for user to submit vault dialog for %s", label)}
+		msg := fmt.Sprintf("timeout waiting for user to submit vault dialog for %s", label)
+		return CmdResponse{
+			OK:  false,
+			Out: msg,
+			Data: map[string]any{
+				"structured_error": true,
+				"code":             "dialog_timeout",
+				"timed_out":        true,
+				"dialog_id":        p.req.ID,
+				"error":            msg,
+			},
+		}
 	case <-ctx.Done():
 		s.recordAction("dialog.closed", "vault dialog aborted: "+label, nil, "", "", "", "")
 		return CmdResponse{OK: false, Out: "vault dialog cancelled: " + ctx.Err().Error()}
@@ -518,7 +529,18 @@ func (s *Server) execAskDialog(ctx context.Context, opts map[string]any) CmdResp
 		}
 	case <-timer.C:
 		s.recordAction("dialog.closed", "dialog timed out: "+title, nil, "", "", "", "")
-		return CmdResponse{OK: false, Out: fmt.Sprintf("timeout waiting for user response to dialog %q", title)}
+		msg := fmt.Sprintf("timeout waiting for user response to dialog %q", title)
+		return CmdResponse{
+			OK:  false,
+			Out: msg,
+			Data: map[string]any{
+				"structured_error": true,
+				"code":             "dialog_timeout",
+				"timed_out":        true,
+				"dialog_id":        p.req.ID,
+				"error":            msg,
+			},
+		}
 	case <-ctx.Done():
 		s.recordAction("dialog.closed", "dialog aborted: "+title, nil, "", "", "", "")
 		return CmdResponse{OK: false, Out: "dialog cancelled: " + ctx.Err().Error()}

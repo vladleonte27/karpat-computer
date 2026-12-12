@@ -493,7 +493,21 @@ func (s *Server) execVaultLogin(ctx context.Context, args []string, opts map[str
 	curURL, _ := s.browser.PageInfo(ctx)
 	user, pass, label, err := s.vault.ResolveLoginForHost(itemKey, curURL)
 	if err != nil {
-		return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		code := "no_match"
+		if strings.Contains(err.Error(), "vault_domain_mismatch") {
+			code = "domain_mismatch"
+		}
+		return CmdResponse{
+			OK:  false,
+			Out: "error: " + err.Error(),
+			Data: map[string]any{
+				"structured_error": true,
+				"code":             code,
+				"item":             itemKey,
+				"url":              curURL,
+				"error":            err.Error(),
+			},
+		}
 	}
 
 	snapRes, _, _, err := s.browser.Snapshot(ctx, true, 150)
