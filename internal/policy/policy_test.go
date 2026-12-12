@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -50,4 +51,33 @@ func TestPolicyModesRulesAndAsyncApproval(t *testing.T) {
 	if res.Decision != "approve" {
 		t.Fatalf("expected approve, got %q", res.Decision)
 	}
+}
+
+func TestEvaluateConcurrentWithRuleEdits(t *testing.T) {
+	e, err := NewEngine("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				e.Evaluate("click", "https://example.com", "buy now")
+			}
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		a, _ := e.AddRule("ask_first", Rule{Domain: "a.com", Action: "click"})
+		b, _ := e.AddRule("ask_first", Rule{Domain: "b.com", Action: "click"})
+		_ = e.DeleteRule(a.ID)
+		_ = e.DeleteRule(b.ID)
+	}
+	close(stop)
+	wg.Wait()
 }

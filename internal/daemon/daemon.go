@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -30,6 +31,7 @@ import (
 	"karpat.cloud/karpat-computer/internal/policy"
 	"karpat.cloud/karpat-computer/internal/routines"
 	"karpat.cloud/karpat-computer/internal/skills"
+	"karpat.cloud/karpat-computer/internal/swarm"
 	"karpat.cloud/karpat-computer/internal/vault"
 )
 
@@ -81,10 +83,15 @@ type Server struct {
 	vault    *vault.Store
 	memory   *memory.Store
 	jobs     *jobs.Manager
+	swarm    *swarm.Manager
 	routines *routines.Scheduler
 	library  *library.Indexer
 	dialogs  *dialogHub
 	authLim  *authRateLimiter
+
+	// scriptBaseURL overrides the loopback URL computer_run_script's kc helper calls
+	// (tests point it at an httptest.Server). Empty = derive from cfg.ListenAddr.
+	scriptBaseURL string
 
 	cmdMu sync.Mutex // serializes agent browser mutations; control/input endpoints never block on this
 
@@ -147,6 +154,20 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("library indexer: %w", err)
 	}
 
+	basePort := 7700
+	if _, pStr, err := net.SplitHostPort(cfg.ListenAddr); err == nil {
+		if p, perr := strconv.Atoi(pStr); perr == nil && p > 0 {
+			basePort = p
+		}
+	}
+	swMgr := swarm.NewManager(swarm.Config{
+		BasePort:  basePort,
+		BaseDisp:  90,
+		Token:     cfg.Token,
+		DataDir:   cfg.DataDir,
+		AllowExec: cfg.AllowExec,
+	})
+
 	srv := &Server{
 		cfg:        cfg,
 		browser:    cfg.Browser,
@@ -158,6 +179,7 @@ func New(cfg Config) (*Server, error) {
 		vault:      vltStore,
 		memory:     memStore,
 		jobs:       jobs.NewManager(),
+		swarm:      swMgr,
 		library:    libIdx,
 		dialogs:    newDialogHub(),
 		authLim:    newAuthRateLimiter(20, time.Minute),
@@ -179,6 +201,9 @@ func (s *Server) Close() {
 	}
 	if s.jobs != nil {
 		s.jobs.StopAll()
+	}
+	if s.swarm != nil {
+		s.swarm.StopAll()
 	}
 }
 
@@ -692,6 +717,104 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 		return s.execVaultRequest(ctx, opts)
 	case "ask_dialog":
 		return s.execAskDialog(ctx, opts)
+	case "run_script":
+		// Runs OUTSIDE cmdMu: the script's kc.* calls re-enter /cmd and take cmdMu per command.
+		return s.execRunScript(ctx, args, opts)
+	case "swarm_capacity":
+		capy := s.swarm.Capacity()
+		return CmdResponse{
+			OK: true,
+			Out: fmt.Sprintf("plan=%s ram=%dMB cpus=%d max_computers=%d active=%d free_slots=%d",
+				capy.PlanEstimate, capy.TotalRAMMB, capy.CPUs, capy.MaxComputers, capy.ActiveTotal, capy.FreeSlots),
+			Data: map[string]any{"capacity": capy},
+		}
+	case "swarm_list":
+		capy := s.swarm.Capacity()
+		workers := s.swarm.List()
+		lines := []string{
+			fmt.Sprintf("Swarm capacity: %d/%d computers active (%s, %d MB RAM, %d free slot(s))",
+				capy.ActiveTotal, capy.MaxComputers, capy.PlanEstimate, capy.TotalRAMMB, capy.FreeSlots),
+			fmt.Sprintf("- [primary] http://%s (active)", s.cfg.ListenAddr),
+		}
+		for _, w := range workers {
+			lines = append(lines, fmt.Sprintf("- [%s] %s display=%s status=%s pid=%d rss=%dMB", w.Name, w.BaseURL, w.Display, w.Status, w.PID, w.RSSMB))
+		}
+		return CmdResponse{OK: true, Out: strings.Join(lines, "\n"), Data: map[string]any{"capacity": capy, "workers": workers}}
+	case "swarm_spawn":
+		if os.Getenv("KC_SWARM_WORKER") == "1" {
+			return CmdResponse{OK: false, Out: "error: nested swarm spawning is disabled inside a swarm worker"}
+		}
+		name, _ := opts["name"].(string)
+		if name == "" && len(args) > 0 {
+			name = args[0]
+		}
+		mode, _ := opts["mode"].(string)
+		startURL, _ := opts["url"].(string)
+		info, err := s.swarm.Spawn(ctx, name, mode, startURL)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("swarm.spawn", fmt.Sprintf("spawned isolated swarm computer %q on %s (%s)", info.Name, info.BaseURL, info.Display), nil, "", "", "", "")
+		return CmdResponse{
+			OK: true,
+			Out: fmt.Sprintf("spawned isolated swarm computer %q on %s (display=%s, pid=%d, viewer=%s)",
+				info.Name, info.BaseURL, info.Display, info.PID, info.ViewerURL),
+			Data: map[string]any{"worker": info},
+		}
+	case "swarm_stop":
+		name, _ := opts["name"].(string)
+		if name == "" && len(args) > 0 {
+			name = args[0]
+		}
+		if err := s.swarm.Stop(name); err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("swarm.stop", "stopped swarm computer "+name, nil, "", "", "", "")
+		return CmdResponse{OK: true, Out: "stopped swarm computer " + name}
+	case "swarm_cmd":
+		// Runs outside primary cmdMu so N swarm computers execute 100% in parallel!
+		name, _ := opts["name"].(string)
+		subCmd, _ := opts["cmd"].(string)
+		if name == "" || subCmd == "" {
+			return CmdResponse{OK: false, Out: "error: swarm_cmd requires name and cmd"}
+		}
+		subCmd = strings.ToLower(strings.TrimSpace(subCmd))
+		payload := map[string]any{"cmd": subCmd}
+		var subArgs []string
+		if a, ok := opts["args"]; ok && a != nil {
+			payload["args"] = a
+			if list, ok := a.([]any); ok {
+				for _, x := range list {
+					subArgs = append(subArgs, fmt.Sprint(x))
+				}
+			} else if list, ok := a.([]string); ok {
+				subArgs = list
+			}
+		}
+		// Workers run with their own data dir (and so their own policy.json): gate the
+		// forwarded verb with the PRIMARY policy so swarm_cmd can't bypass Ask-First/strict rules.
+		target := strings.Join(subArgs, " ")
+		if subCmd == "do" {
+			if o, ok := opts["opts"].(map[string]any); ok {
+				if raw, err := json.Marshal(o["steps"]); err == nil {
+					target = string(raw)
+				}
+			}
+		}
+		if resp, blocked := s.approvalGate(ctx, subCmd, "", target, s.cfg.HoldWait); blocked {
+			return resp
+		}
+		if o, ok := opts["opts"]; ok && o != nil {
+			payload["opts"] = o
+		}
+		resMap, err := s.swarm.ForwardCmd(ctx, name, payload)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		okVal, _ := resMap["ok"].(bool)
+		outStr, _ := resMap["out"].(string)
+		dataMap, _ := resMap["data"].(map[string]any)
+		return CmdResponse{OK: okVal, Out: fmt.Sprintf("[%s] %s", name, outStr), Data: dataMap}
 	}
 
 	// Wait outside cmdMu if human currently holds control (never fight the human!).
@@ -712,7 +835,7 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 	waited, stillHeld, heldBy := s.hold.WaitIfHeld(ctx, waitDur)
 	if stillHeld {
 		return CmdResponse{
-			OK: false,
+			OK:  false,
 			Out: fmt.Sprintf("error: %s has control of the computer; waited %.0fs and did nothing. Retry after handback.", heldBy, waited.Seconds()),
 			Data: map[string]any{
 				"human_has_control": true,
@@ -736,26 +859,8 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 				}
 			}
 		}
-		if ask, reason := s.policy.Evaluate(cmd, curURL, targetDesc); ask {
-			pending := s.policy.CreatePending(cmd, curURL, targetDesc, reason)
-			s.recordAction("approval.pending", fmt.Sprintf("awaiting approval [%s]: %s — %s", pending.ID, cmd, reason), nil, curURL, "", "approval_required", reason)
-			res := s.policy.Wait(ctx, pending, waitDur)
-			switch res.Decision {
-			case "approve", "always_allow":
-				// approved — continue
-			case "takeover":
-				return CmdResponse{
-					OK:   false,
-					Out:  fmt.Sprintf("paused: human clicked Take Over on approval gate (%s). Retry after handback.", reason),
-					Data: map[string]any{"human_has_control": true, "approval_decision": "takeover"},
-				}
-			default:
-				return CmdResponse{
-					OK:   false,
-					Out:  fmt.Sprintf("STOP [approval_%s]: human did not approve %s (%s)", res.Decision, cmd, reason),
-					Data: map[string]any{"approval_decision": res.Decision, "reason": reason},
-				}
-			}
+		if resp, blocked := s.approvalGate(ctx, cmd, curURL, targetDesc, waitDur); blocked {
+			return resp
 		}
 	}
 
@@ -784,6 +889,38 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 		resp.Out += "\n[human steer note]: " + strings.Join(notes, " | ")
 	}
 	return resp
+}
+
+// approvalGate evaluates the policy for one action and, when it needs a human, waits
+// for Approve / Deny / Take Over. Returns (response, true) when the action must not run.
+// Must be called OUTSIDE cmdMu so /view stays responsive while the human decides.
+func (s *Server) approvalGate(ctx context.Context, cmd, curURL, target string, waitDur time.Duration) (CmdResponse, bool) {
+	if s.policy == nil {
+		return CmdResponse{}, false
+	}
+	ask, reason := s.policy.Evaluate(cmd, curURL, target)
+	if !ask {
+		return CmdResponse{}, false
+	}
+	pending := s.policy.CreatePending(cmd, curURL, target, reason)
+	s.recordAction("approval.pending", fmt.Sprintf("awaiting approval [%s]: %s — %s", pending.ID, cmd, reason), nil, curURL, "", "approval_required", reason)
+	res := s.policy.Wait(ctx, pending, waitDur)
+	switch res.Decision {
+	case "approve", "always_allow":
+		return CmdResponse{}, false
+	case "takeover":
+		return CmdResponse{
+			OK:   false,
+			Out:  fmt.Sprintf("paused: human clicked Take Over on approval gate (%s). Retry after handback.", reason),
+			Data: map[string]any{"human_has_control": true, "approval_decision": "takeover"},
+		}, true
+	default:
+		return CmdResponse{
+			OK:   false,
+			Out:  fmt.Sprintf("STOP [approval_%s]: human did not approve %s (%s)", res.Decision, cmd, reason),
+			Data: map[string]any{"approval_decision": res.Decision, "reason": reason},
+		}, true
+	}
 }
 
 func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, opts map[string]any) CmdResponse {

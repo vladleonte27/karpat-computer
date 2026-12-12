@@ -1005,6 +1005,7 @@ func (b *Browser) Open(ctx context.Context, targetURL string) (ActionOutcome, er
 }
 
 // Snapshot pulls CDP's full accessibility tree, compacts it via Ghost's snap rules, and stores fresh refs.
+// Always retains the full page ref map (up to 600 refs) so a small maxLines display limit never orphans later refs.
 func (b *Browser) Snapshot(ctx context.Context, interactive bool, maxLines int) (snap.Result, string, string, error) {
 	raw, err := b.Call(ctx, "Accessibility.getFullAXTree", nil)
 	if err != nil {
@@ -1016,7 +1017,11 @@ func (b *Browser) Snapshot(ctx context.Context, interactive bool, maxLines int) 
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return snap.Result{}, "", "", err
 	}
-	res := snap.Build(payload.Nodes, interactive, maxLines)
+	buildLimit := maxLines
+	if buildLimit < 600 {
+		buildLimit = 600
+	}
+	res := snap.Build(payload.Nodes, interactive, buildLimit)
 	u, t := b.PageInfo(ctx)
 	if res.StopClass == "" {
 		res.StopClass, res.StopReason = snap.DetectStopClass(u, t, res.Lines)
@@ -1028,7 +1033,36 @@ func (b *Browser) Snapshot(ctx context.Context, interactive bool, maxLines int) 
 	b.lastLines = res.Lines
 	b.stateMu.Unlock()
 
+	if maxLines > 0 && len(res.Lines) > maxLines {
+		res.Truncated += len(res.Lines) - maxLines
+		res.Lines = res.Lines[:maxLines]
+	}
+
 	return res, u, t, nil
+}
+
+// desktopBox converts a Chrome CDP viewport Box into exact X11 desktop coordinates
+// when running in Full Desktop mode (accounting for Chrome's live window position,
+// tab bar, address bar, and bookmarks bar). In browser-only mode it returns box unchanged.
+func (b *Browser) desktopBox(ctx context.Context, box Box) Box {
+	if b.cfg.DisplayEnv == "" {
+		return box
+	}
+	raw := b.evalString(ctx, `(() => {
+		const ox = (window.screenX || 0) + Math.max(0, Math.round(((window.outerWidth || 0) - (window.innerWidth || 0)) / 2));
+		const oy = (window.screenY || 0) + Math.max(0, (window.outerHeight || 0) - (window.innerHeight || 0));
+		return ox + "," + oy;
+	})()`)
+	parts := strings.Split(strings.TrimSpace(raw), ",")
+	if len(parts) != 2 {
+		return box
+	}
+	ox, err1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+	oy, err2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+	if err1 != nil || err2 != nil {
+		return box
+	}
+	return Box{X: box.X + ox, Y: box.Y + oy, W: box.W, H: box.H}
 }
 
 func (b *Browser) resolveRefBox(ctx context.Context, ref string) (snap.RefEntry, Box, error) {
@@ -1038,7 +1072,7 @@ func (b *Browser) resolveRefBox(ctx context.Context, ref string) (snap.RefEntry,
 	entry, ok := b.refs[ref]
 	b.stateMu.Unlock()
 	if !ok {
-		return snap.RefEntry{}, Box{}, fmt.Errorf("unknown or stale ref %q — run `snapshot -i` to refresh refs", ref)
+		return snap.RefEntry{}, Box{}, fmt.Errorf("unknown or stale ref %q — call computer_observe to refresh refs", ref)
 	}
 
 	// Scroll element into view first so off-screen elements become clickable cleanly.
@@ -1217,12 +1251,13 @@ func (b *Browser) ClickRef(ctx context.Context, target, button string, clickCoun
 	} else {
 		summary = fmt.Sprintf("clicked %s (%s %q) -> no change", target, entry.Role, entry.Name)
 	}
+	dBox := b.desktopBox(ctx, box)
 	return ActionOutcome{
 		Summary:    summary,
 		Changed:    changed,
 		URL:        afterURL,
 		Title:      afterTitle,
-		Box:        &box,
+		Box:        &dBox,
 		ViewportW:  b.cfg.Width,
 		ViewportH:  b.cfg.Height,
 		StopClass:  afterSnap.StopClass,
@@ -1250,6 +1285,7 @@ func (b *Browser) FillRef(ctx context.Context, target, text string, pressEnter b
 	if _, err := b.Call(ctx, "Input.insertText", map[string]any{"text": text}); err != nil {
 		return ActionOutcome{}, err
 	}
+	dBox := b.desktopBox(ctx, box)
 	if pressEnter {
 		_ = b.DispatchKey(ctx, "keyDown", "Enter", "\r", 0)
 		_ = b.DispatchKey(ctx, "keyUp", "Enter", "", 0)
@@ -1264,7 +1300,7 @@ func (b *Browser) FillRef(ctx context.Context, target, text string, pressEnter b
 		Changed:    true,
 		URL:        u,
 		Title:      t,
-		Box:        &box,
+		Box:        &dBox,
 		ViewportW:  b.cfg.Width,
 		ViewportH:  b.cfg.Height,
 		StopClass:  stopClass,
@@ -1353,12 +1389,21 @@ func (b *Browser) Scroll(ctx context.Context, dir string, pixels int) (ActionOut
 	}, nil
 }
 
-// ReadText extracts clean visible body text (capped for token efficiency).
+// ReadText extracts clean visible body text (capped for token efficiency),
+// auto-settling briefly if the page is mid-navigation so reads after fill+enter never return empty.
 func (b *Browser) ReadText(ctx context.Context, maxChars int) (string, string, string) {
 	if maxChars <= 0 {
 		maxChars = 4000
 	}
-	txt := b.evalString(ctx, fmt.Sprintf("(document.body ? document.body.innerText : '').replace(/\\n{3,}/g, '\\n\\n').slice(0, %d)", maxChars))
+	if state := b.evalString(ctx, "document.readyState"); state != "complete" {
+		b.waitSettle(ctx, 2500*time.Millisecond)
+	}
+	expr := fmt.Sprintf("(document.body ? document.body.innerText : '').replace(/\\n{3,}/g, '\\n\\n').slice(0, %d)", maxChars)
+	txt := b.evalString(ctx, expr)
+	if strings.TrimSpace(txt) == "" {
+		b.waitSettle(ctx, 1800*time.Millisecond)
+		txt = b.evalString(ctx, expr)
+	}
 	u, t := b.PageInfo(ctx)
 	return txt, u, t
 }

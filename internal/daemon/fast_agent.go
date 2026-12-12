@@ -84,12 +84,9 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 	}
 
 	if s.browser != nil {
-		// Fetch full list up to 600 lines when paginating so after="e150" can slice cleanly.
-		fetchLimit := limit
-		if afterRef != "" && fetchLimit < 600 {
-			fetchLimit = 600
-		}
-		res, urlStr, titleStr, err := s.browser.Snapshot(ctx, interactive, fetchLimit)
+		// Always fetch up to 600 lines from Snapshot so pagination slicing is exact
+		// and the browser's full ref map is never truncated.
+		res, urlStr, titleStr, err := s.browser.Snapshot(ctx, interactive, 600)
 		if err == nil {
 			u, t = urlStr, titleStr
 			refCount = len(res.Refs)
@@ -101,10 +98,11 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 			if mode == "refs" || mode == "both" {
 				lines := res.Lines
 				if afterRef != "" {
-					startIdx := 0
-					prefix := "[" + afterRef + "]"
+					startIdx := len(lines)
+					needle1 := "[ref=" + afterRef + "]"
+					needle2 := "[" + afterRef + "]"
 					for idx, ln := range lines {
-						if strings.Contains(ln, prefix) {
+						if strings.Contains(ln, needle1) || strings.Contains(ln, needle2) {
 							startIdx = idx + 1
 							break
 						}
@@ -120,9 +118,10 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 					lines = lines[:limit]
 					// Extract last ref on this page so agent can paginate cleanly with after="eN".
 					lastLine := lines[len(lines)-1]
-					if lb := strings.Index(lastLine, "[e"); lb >= 0 {
-						if rb := strings.Index(lastLine[lb:], "]"); rb > 2 {
-							nextAfter = lastLine[lb+1 : lb+rb]
+					if lb := strings.Index(lastLine, "[ref="); lb >= 0 {
+						rest := lastLine[lb+5:]
+						if rb := strings.IndexByte(rest, ']'); rb > 0 {
+							nextAfter = rest[:rb]
 						}
 					}
 				} else {
@@ -134,7 +133,7 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 					sb.WriteString(strings.Join(lines, "\n"))
 					if truncated > 0 {
 						if nextAfter != "" {
-							fmt.Fprintf(&sb, "\n... (+%d more lines — paginate with after=%q)", truncated, nextAfter)
+							fmt.Fprintf(&sb, "\n... (+%d more lines — next_after=%s, paginate with after=%q)", truncated, nextAfter, nextAfter)
 						} else {
 							fmt.Fprintf(&sb, "\n... (+%d more lines truncated)", truncated)
 						}

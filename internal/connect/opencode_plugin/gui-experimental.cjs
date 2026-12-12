@@ -45,63 +45,114 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
     return r.json();
   }
 
-  // Whisper-thin control strip (30px): no duplicate online dot, no "Desktop", no "13 MB" clutter.
-  // The OpenCode tab above already shows "● Computer".
+  // Inject smooth keyframes once for live agent cursor, click ripple & target glow.
+  if (!document.getElementById("kc-agent-vis-style")) {
+    const st = document.createElement("style");
+    st.id = "kc-agent-vis-style";
+    st.textContent =
+      "@keyframes kcRipple{0%{transform:translate(-50%,-50%) scale(.35);opacity:.95}100%{transform:translate(-50%,-50%) scale(2.5);opacity:0}}" +
+      "@keyframes kcPulseDot{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}" +
+      "@keyframes kcTargetIn{0%{opacity:0;transform:scale(.96)}20%{opacity:1;transform:scale(1)}85%{opacity:.95}100%{opacity:0}}";
+    document.head.appendChild(st);
+  }
+
+  // Zero wasted top bar! Instead, float a sleek control pill cleanly in the dead space
+  // right underneath the computer canvas (GrokBot-style), plus a subtle floating status pill above.
   const bar = document.createElement("div");
   bar.style.cssText =
-    "height:30px;padding:0 8px;display:flex;align-items:center;justify-content:space-between;gap:8px;" +
-    "background:#101216;border-bottom:1px solid rgba(255,255,255,0.06);flex-shrink:0;";
+    "position:absolute;bottom:14px;left:50%;transform:translateX(-50%);z-index:18;" +
+    "display:inline-flex;align-items:center;gap:6px;padding:4px 6px;border-radius:999px;" +
+    "background:rgba(16,19,26,0.92);border:1px solid rgba(255,255,255,0.11);" +
+    "backdrop-filter:blur(10px);box-shadow:0 10px 30px rgba(0,0,0,0.55);max-width:calc(100% - 20px);";
 
-  const left = document.createElement("div");
-  left.style.cssText = "display:flex;align-items:center;gap:6px;min-width:0;";
+  const topHud = document.createElement("div");
+  topHud.style.cssText =
+    "position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:16;" +
+    "display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:999px;" +
+    "background:rgba(14,17,24,0.82);border:1px solid rgba(255,255,255,0.08);backdrop-filter:blur(8px);" +
+    "max-width:calc(100% - 28px);pointer-events:none;transition:border-color .2s,opacity .2s;";
+
+  const actDot = document.createElement("span");
+  actDot.style.cssText =
+    "width:6px;height:6px;border-radius:50%;background:#22c55e;flex-shrink:0;opacity:0.85;transition:background .2s;";
   const meta = document.createElement("span");
-  meta.textContent = "";
-  meta.style.cssText = "font-size:11px;color:#8e95a3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
-  left.appendChild(meta);
+  meta.textContent = "Ready";
+  meta.style.cssText = "font-size:11px;font-weight:500;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+  topHud.appendChild(actDot);
+  topHud.appendChild(meta);
+
+  const center = document.createElement("div");
+  center.style.cssText = "display:inline-flex;align-items:center;gap:2px;";
+
+  const divider = document.createElement("span");
+  divider.style.cssText = "width:1px;height:14px;background:rgba(255,255,255,0.12);margin:0 2px;flex-shrink:0;";
 
   const right = document.createElement("div");
-  right.style.cssText = "display:flex;align-items:center;gap:5px;flex-shrink:0;";
+  right.style.cssText = "display:inline-flex;align-items:center;gap:2px;";
 
-  function mkBtn(html, title) {
+  function mkSegBtn(html, title) {
     const b = document.createElement("button");
     b.type = "button";
     b.title = title;
     b.innerHTML = html;
     b.style.cssText =
-      "display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:6px;" +
-      "border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.04);color:#d7dbe3;" +
-      "font:500 11.5px/1 -apple-system,Inter,sans-serif;cursor:pointer;transition:background .12s,border-color .12s;";
+      "display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:6px;" +
+      "border:none;background:transparent;color:#d7dbe3;" +
+      "font:500 11px/1 -apple-system,Inter,sans-serif;cursor:pointer;transition:background .12s,color .12s;white-space:nowrap;";
     b.onmouseenter = function () { b.style.background = "rgba(255,255,255,0.1)"; };
-    b.onmouseleave = function () { b.style.background = "rgba(255,255,255,0.04)"; };
+    b.onmouseleave = function () { b.style.background = "transparent"; };
     return b;
   }
 
-  const teachBtn = mkBtn(
+  const teachBtn = mkSegBtn(
     '<span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span><span>Teach</span>',
     "Record a reusable skill by demonstrating on screen"
   );
-  const capBtn = mkBtn(
-    '<svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h1.3l.9-1.2h3.6l.9 1.2H12a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-6Z" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8.5" r="2.1" stroke="currentColor" stroke-width="1.4"/></svg>',
+  const capBtn = mkSegBtn(
+    '<svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h1.3l.9-1.2h3.6l.9 1.2H12a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-6Z" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8.5" r="2.1" stroke="currentColor" stroke-width="1.4"/></svg><span>Shot</span>',
     "Save screenshot to Files"
   );
-  const pauseBtn = mkBtn(
-    '<svg width="12" height="12" viewBox="0 0 16 16" fill="none"><rect x="4" y="3" width="2.5" height="10" rx="1" fill="currentColor"/><rect x="9.5" y="3" width="2.5" height="10" rx="1" fill="currentColor"/></svg>',
+  const pauseBtn = mkSegBtn(
+    '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><rect x="4" y="3" width="2.5" height="10" rx="1" fill="currentColor"/><rect x="9.5" y="3" width="2.5" height="10" rx="1" fill="currentColor"/></svg><span>Pause</span>',
     "Pause or resume agent (clicking/typing on screen always works directly)"
   );
+  center.appendChild(teachBtn);
+  center.appendChild(capBtn);
+  center.appendChild(pauseBtn);
 
-  right.appendChild(teachBtn);
-  right.appendChild(capBtn);
-  right.appendChild(pauseBtn);
+  // Non-overlapping zoom controls on the right (Alt+Scroll or Alt+/-/0; regular wheel scrolls remote desktop)
+  const zoomPill = document.createElement("div");
+  zoomPill.style.cssText =
+    "display:inline-flex;align-items:center;gap:1px;padding:2px;border-radius:8px;" +
+    "background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.07);";
+  const zoomOutBtn = mkSegBtn("−", "Zoom out (Alt+Scroll or Alt+-)");
+  zoomOutBtn.style.padding = "0 6px";
+  const zoomLabelBtn = mkSegBtn("100%", "Reset zoom to Fit (Alt+0)");
+  zoomLabelBtn.style.cssText += "min-width:40px;justify-content:center;font-variant-numeric:tabular-nums;color:#9aa2b1;";
+  const zoomInBtn = mkSegBtn("+", "Zoom in (Alt+Scroll or Alt+=)");
+  zoomInBtn.style.padding = "0 6px";
+  const panModeBtn = mkSegBtn(
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none"><path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Pan</span>',
+    "Toggle drag-to-pan mode when zoomed in (or hold Alt+Drag / Middle-Click Drag / Space+Drag)"
+  );
+  panModeBtn.style.display = "none";
+  zoomPill.appendChild(zoomOutBtn);
+  zoomPill.appendChild(zoomLabelBtn);
+  zoomPill.appendChild(zoomInBtn);
+  zoomPill.appendChild(panModeBtn);
+  right.appendChild(zoomPill);
+
   if (typeof onCloseOptional === "function") {
-    const closeBtn = mkBtn("×", "Hide Karpat Computer (Ctrl+Alt+K)");
+    const closeBtn = mkSegBtn("×", "Hide Karpat Computer (Ctrl+Alt+K)");
     closeBtn.style.fontSize = "14px";
     closeBtn.onclick = onCloseOptional;
     right.appendChild(closeBtn);
   }
-  bar.appendChild(left);
+  bar.appendChild(center);
+  bar.appendChild(divider);
   bar.appendChild(right);
 
-  // Full-bleed edge-to-edge live computer stage (zero inner padding/bezel fold)
+  // Full-bleed live computer stage with native scrollable zoom & drag-pan (zero overlap with remote scroll!)
   const stage = document.createElement("div");
   stage.tabIndex = 0;
   stage.style.cssText =
@@ -110,15 +161,56 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
 
   const wrap = document.createElement("div");
   wrap.style.cssText =
-    "position:relative;display:flex;align-items:center;justify-content:center;" +
-    "max-width:100%;max-height:100%;overflow:hidden;";
+    "position:relative;display:flex;align-items:center;justify-content:center;flex-shrink:0;";
 
   const img = document.createElement("img");
   img.alt = "Karpat Computer";
   img.draggable = false;
   img.style.cssText =
-    "display:block;max-width:100%;max-height:100%;width:auto;height:auto;" +
-    "background:#0c0d10;cursor:default;user-select:none;";
+    "display:block;width:100%;height:100%;background:#0c0d10;cursor:default;user-select:none;";
+
+  // Live Agent Visualization Overlay (locked 1:1 over img, scales cleanly when zoomed!)
+  const visLayer = document.createElement("div");
+  visLayer.style.cssText =
+    "position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5;";
+
+  const targetBox = document.createElement("div");
+  targetBox.style.cssText =
+    "display:none;position:absolute;border-radius:6px;border:2px solid #3b82f6;" +
+    "background:rgba(59,130,246,0.14);box-shadow:0 0 0 1px rgba(59,130,246,0.35),0 0 18px rgba(59,130,246,0.45);" +
+    "transition:left .18s ease,top .18s ease,width .18s ease,height .18s ease;";
+
+  const agentCursor = document.createElement("div");
+  agentCursor.style.cssText =
+    "position:absolute;left:50%;top:50%;opacity:0;pointer-events:none;z-index:7;" +
+    "transition:left .24s cubic-bezier(.22,1,.36,1),top .24s cubic-bezier(.22,1,.36,1),opacity .22s ease;";
+  agentCursor.innerHTML =
+    '<svg width="20" height="20" viewBox="0 0 24 24" style="filter:drop-shadow(0 2px 6px rgba(30,91,255,0.7));display:block;">' +
+    '<path d="M4 3l7.2 17.2 2.4-6.4 6.4-2.4L4 3z" fill="#2563eb" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/></svg>' +
+    '<span data-kc-tag style="position:absolute;left:16px;top:14px;background:rgba(15,23,42,0.92);color:#e2e8f0;' +
+    'border:1px solid rgba(96,165,250,0.5);border-radius:999px;padding:2px 7px;font:600 10px/1.2 -apple-system,Inter,sans-serif;' +
+    'white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.45);">Agent</span>';
+  const cursorTag = agentCursor.querySelector("[data-kc-tag]");
+
+  visLayer.appendChild(targetBox);
+  visLayer.appendChild(agentCursor);
+
+  // Floating live agent activity HUD (sits just above the bottom floating pill, auto-fades when idle)
+  const hudPill = document.createElement("div");
+  hudPill.style.cssText =
+    "position:absolute;left:50%;bottom:54px;transform:translateX(-50%) translateY(6px);z-index:17;max-width:calc(100% - 24px);" +
+    "display:flex;align-items:center;gap:7px;padding:5px 12px;border-radius:999px;" +
+    "background:rgba(12,15,22,0.9);border:1px solid rgba(96,165,250,0.38);backdrop-filter:blur(8px);" +
+    "color:#eef2ff;font:500 11px/1.2 -apple-system,Inter,sans-serif;pointer-events:none;" +
+    "opacity:0;transition:opacity .2s ease,transform .2s ease;" +
+    "box-shadow:0 8px 24px rgba(0,0,0,0.45);";
+  const hudDot = document.createElement("span");
+  hudDot.style.cssText =
+    "width:7px;height:7px;border-radius:50%;background:#3b82f6;flex-shrink:0;animation:kcPulseDot 1.3s ease-in-out infinite;";
+  const hudText = document.createElement("span");
+  hudText.style.cssText = "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+  hudPill.appendChild(hudDot);
+  hudPill.appendChild(hudText);
 
   const dropOv = document.createElement("div");
   dropOv.style.cssText =
@@ -146,22 +238,187 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
   }
 
   wrap.appendChild(img);
+  wrap.appendChild(visLayer);
   wrap.appendChild(dropOv);
   stage.appendChild(wrap);
-  stage.appendChild(toastEl);
-  root.appendChild(bar);
   root.appendChild(stage);
+  root.appendChild(topHud);
+  root.appendChild(hudPill);
+  root.appendChild(bar);
+  root.appendChild(toastEl);
 
-  // Fit live image edge-to-edge into the stage while preserving native 1440x900 aspect
+  // Fit live image edge-to-edge into the stage while preserving native aspect + smooth real-scrollable Zoom/Pan
   let vw = 1440, vh = 900, teaching = false, humanHeld = false;
-  function fit() {
+  let zoom = 1.0, panMode = false, spaceHeld = false, panning = false;
+  let panStartX = 0, panStartY = 0, panScrollL = 0, panScrollT = 0;
+
+  function applyTransform() {
     const sw = Math.max(80, stage.clientWidth);
     const sh = Math.max(60, stage.clientHeight);
-    img.style.maxWidth = sw + "px";
-    img.style.maxHeight = sh + "px";
+    const scaleFit = Math.min(sw / Math.max(1, vw), sh / Math.max(1, vh));
+    const baseW = Math.max(80, Math.floor(vw * scaleFit));
+    const baseH = Math.max(60, Math.floor(vh * scaleFit));
+
+    if (zoom <= 1.001) {
+      zoom = 1.0;
+      panMode = false;
+      stage.style.overflow = "hidden";
+      stage.style.alignItems = "center";
+      stage.style.justifyContent = "center";
+      wrap.style.width = baseW + "px";
+      wrap.style.height = baseH + "px";
+      panModeBtn.style.display = "none";
+    } else {
+      const zW = Math.round(baseW * zoom);
+      const zH = Math.round(baseH * zoom);
+      stage.style.overflow = "auto";
+      stage.style.alignItems = zH > sh ? "flex-start" : "center";
+      stage.style.justifyContent = zW > sw ? "flex-start" : "center";
+      wrap.style.width = zW + "px";
+      wrap.style.height = zH + "px";
+      panModeBtn.style.display = "inline-flex";
+      panModeBtn.style.background = panMode ? "rgba(59,130,246,0.28)" : "transparent";
+      panModeBtn.style.color = panMode ? "#93c5fd" : "#d7dbe3";
+    }
+    zoomLabelBtn.textContent = Math.round(zoom * 100) + "%";
+    zoomLabelBtn.style.color = zoom > 1.01 ? "#60a5fa" : "#9aa2b1";
+    const canPan = zoom > 1.01 && (panMode || spaceHeld);
+    img.style.cursor = panning ? "grabbing" : (canPan ? "grab" : "default");
+  }
+
+  function setZoom(nextZoom, anchorEvent) {
+    const prevZoom = zoom;
+    zoom = Math.max(1.0, Math.min(3.0, Math.round(nextZoom * 100) / 100));
+    if (zoom === prevZoom) return;
+    // Preserve visual focal point when zooming in/out
+    const rx = stage.scrollWidth > 0 ? (stage.scrollLeft + stage.clientWidth / 2) / stage.scrollWidth : 0.5;
+    const ry = stage.scrollHeight > 0 ? (stage.scrollTop + stage.clientHeight / 2) / stage.scrollHeight : 0.5;
+    applyTransform();
+    if (zoom > 1.01) {
+      stage.scrollLeft = Math.max(0, Math.round(rx * stage.scrollWidth - stage.clientWidth / 2));
+      stage.scrollTop = Math.max(0, Math.round(ry * stage.scrollHeight - stage.clientHeight / 2));
+      if (prevZoom <= 1.01) {
+        showToast("Zoomed " + Math.round(zoom * 100) + "% — drag scrollbars, click Pan, or Alt+Drag to move");
+      }
+    }
+  }
+
+  zoomOutBtn.onclick = function () { setZoom(zoom - 0.25); };
+  zoomInBtn.onclick = function () { setZoom(zoom + 0.25); };
+  zoomLabelBtn.onclick = function () { setZoom(1.0); showToast("Zoom reset (100%)"); };
+  panModeBtn.onclick = function () {
+    panMode = !panMode;
+    applyTransform();
+    showToast(panMode ? "Pan mode ON — drag screen to move" : "Click mode ON");
+  };
+
+  function fit() {
+    applyTransform();
   }
   const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(fit) : null;
   if (ro) ro.observe(stage);
+
+  // Real-time Agent Visualization Engine driven by /events SSE!
+  let hudTimer = null, boxTimer = null, cursorTimer = null, visES = null;
+  function spawnRipple(pctX, pctY, color) {
+    const r = document.createElement("div");
+    r.style.cssText =
+      "position:absolute;left:" + pctX + "%;top:" + pctY + "%;width:28px;height:28px;border-radius:50%;" +
+      "border:2px solid " + (color || "#3b82f6") + ";background:rgba(59,130,246,0.18);pointer-events:none;z-index:6;" +
+      "animation:kcRipple 550ms cubic-bezier(.16,1,.3,1) forwards;";
+    visLayer.appendChild(r);
+    setTimeout(function () { r.remove(); }, 600);
+  }
+
+  function visualizeAgentEvent(ev) {
+    if (!ev || !ev.cmd) return;
+    const cmd = String(ev.cmd);
+    if (cmd.indexOf("human.") === 0 || cmd === "dialog.open" || cmd === "dialog.closed") return;
+
+    // Color & label by verb
+    let color = "#3b82f6";
+    let tag = "Agent";
+    if (cmd === "click" || cmd === "dblclick" || cmd === "rclick" || cmd === "click_xy") {
+      color = "#3b82f6"; tag = "Clicking";
+    } else if (cmd === "fill" || cmd === "type" || cmd === "select") {
+      color = "#22c55e"; tag = "Typing";
+    } else if (cmd === "vault_fill" || cmd === "vault_login") {
+      color = "#f59e0b"; tag = "Vault 🔒";
+    } else if (cmd === "observe" || cmd === "snapshot" || cmd === "read") {
+      color = "#8b5cf6"; tag = "Looking";
+    } else if (cmd === "open" || cmd === "tab_new" || cmd === "tab_switch") {
+      color = "#06b6d4"; tag = "Navigating";
+    } else if (cmd === "exec" || cmd === "job.start" || cmd === "script.run") {
+      color = "#10b981"; tag = "Running";
+    } else if (cmd.indexOf("swarm.") === 0) {
+      color = "#ec4899"; tag = "Swarm";
+    }
+
+    // Update top-left status dot + floating HUD pill
+    actDot.style.background = color;
+    actDot.style.opacity = "1";
+    hudDot.style.background = color;
+    const summary = String(ev.text || cmd).slice(0, 88);
+    hudText.textContent = tag + " · " + summary;
+    hudPill.style.borderColor = color + "55";
+    hudPill.style.opacity = "1";
+    hudPill.style.transform = "translateX(-50%) translateY(0)";
+    clearTimeout(hudTimer);
+    hudTimer = setTimeout(function () {
+      hudPill.style.opacity = "0";
+      hudPill.style.transform = "translateX(-50%) translateY(6px)";
+      actDot.style.background = "#22c55e";
+    }, 3600);
+
+    // If the event includes a target element bounding box, glide cursor + highlight element!
+    if (ev.box && typeof ev.box.x === "number" && typeof ev.box.y === "number" && vw > 0 && vh > 0) {
+      const bx = Math.max(0, Math.min(vw, ev.box.x));
+      const by = Math.max(0, Math.min(vh, ev.box.y));
+      const bw = Math.max(12, Math.min(vw - bx, ev.box.w || 24));
+      const bh = Math.max(12, Math.min(vh - by, ev.box.h || 24));
+      const cxPct = ((bx + bw / 2) / vw) * 100;
+      const cyPct = ((by + bh / 2) / vh) * 100;
+
+      agentCursor.style.left = cxPct.toFixed(2) + "%";
+      agentCursor.style.top = cyPct.toFixed(2) + "%";
+      agentCursor.style.opacity = "1";
+      if (cursorTag) {
+        cursorTag.textContent = tag;
+        cursorTag.style.borderColor = color + "88";
+      }
+      clearTimeout(cursorTimer);
+      cursorTimer = setTimeout(function () { agentCursor.style.opacity = "0"; }, 4200);
+
+      targetBox.style.display = "block";
+      targetBox.style.left = ((bx / vw) * 100).toFixed(2) + "%";
+      targetBox.style.top = ((by / vh) * 100).toFixed(2) + "%";
+      targetBox.style.width = ((bw / vw) * 100).toFixed(2) + "%";
+      targetBox.style.height = ((bh / vh) * 100).toFixed(2) + "%";
+      targetBox.style.borderColor = color;
+      targetBox.style.background = color + "22";
+      targetBox.style.boxShadow = "0 0 0 1px " + color + "55, 0 0 18px " + color + "66";
+      clearTimeout(boxTimer);
+      boxTimer = setTimeout(function () { targetBox.style.display = "none"; }, 2200);
+
+      if (cmd === "click" || cmd === "dblclick" || cmd === "rclick" || cmd === "click_xy" || cmd === "fill" || cmd === "vault_fill") {
+        spawnRipple(cxPct, cyPct, color);
+      }
+    }
+  }
+
+  function connectVisSSE() {
+    if (!alive || typeof EventSource === "undefined") return;
+    try {
+      visES = new EventSource(withTok("/events"));
+      visES.onmessage = function (m) {
+        try { visualizeAgentEvent(JSON.parse(m.data)); } catch (_) {}
+      };
+      visES.onerror = function () {
+        if (visES) { try { visES.close(); } catch (_) {} visES = null; }
+        if (alive) setTimeout(connectVisSSE, 3000);
+      };
+    } catch (_) {}
+  }
 
   // Instant first paint (/frame.jpg) -> live 20fps MJPEG stream (/stream)
   let alive = true;
@@ -169,10 +426,9 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
   function connectStream() {
     if (!alive) return;
     img.onload = function () {
-      meta.textContent = "";
       fit();
       if (img.src.indexOf("/frame.jpg") !== -1) {
-        img.onload = function () { meta.textContent = ""; };
+        img.onload = function () {};
         img.src = withTok("/stream?r=" + Date.now());
       }
     };
@@ -184,6 +440,7 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
     img.src = withTok("/frame.jpg?r=" + Date.now());
   }
   connectStream();
+  connectVisSSE();
 
   // Lightweight state sync
   async function pollState() {
@@ -192,14 +449,32 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
       const d = await api("/log");
       if (!d || !d.ok) return;
       if (d.vw && d.vh) { vw = d.vw; vh = d.vh; }
-      meta.textContent = "";
+      if (d.url && d.url !== "about:blank") {
+        try {
+          const parsed = new URL(d.url);
+          const host = parsed.hostname.replace(/^www\./, "");
+          if (!host || host === "127.0.0.1" || host === "localhost" || parsed.protocol === "chrome:") {
+            meta.textContent = "Ready";
+            meta.title = "";
+          } else {
+            meta.textContent = host;
+            meta.title = d.url;
+          }
+        } catch (_) {
+          meta.textContent = "Ready";
+        }
+      } else {
+        meta.textContent = "Ready";
+      }
       humanHeld = !!d.held;
       teaching = !!(d.recording && d.recording.active);
       teachBtn.innerHTML = teaching
-        ? '<span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span><span>Stop &amp; save</span>'
+        ? '<span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span><span>Stop</span>'
         : '<span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span><span>Teach</span>';
       wrap.style.outline = teaching ? "2px solid rgba(239,68,68,0.75)" : "none";
-      pauseBtn.style.color = humanHeld ? "#4ade80" : "#d7dbe3";
+      pauseBtn.innerHTML = humanHeld
+        ? '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M5 3.5l8 4.5-8 4.5V3.5z" fill="#4ade80"/></svg><span style="color:#4ade80">Resume</span>'
+        : '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><rect x="4" y="3" width="2.5" height="10" rx="1" fill="currentColor"/><rect x="9.5" y="3" width="2.5" height="10" rx="1" fill="currentColor"/></svg><span>Pause</span>';
     } catch (_) {}
   }
   pollState();
@@ -252,6 +527,11 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
   let lastMoveTs = 0, downActive = false, downBtn = "left", lastPt = { x: 0, y: 0 };
 
   function onWinMove(e) {
+    if (panning) {
+      stage.scrollLeft = panScrollL - (e.clientX - panStartX);
+      stage.scrollTop = panScrollT - (e.clientY - panStartY);
+      return;
+    }
     if (!downActive && e.target !== img) return;
     const now = performance.now();
     if (now - lastMoveTs < 16) return;
@@ -260,23 +540,47 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
     sendInput({ kind: "mousemove", x: lastPt.x, y: lastPt.y });
   }
   function onWinUp(e) {
+    if (panning) {
+      panning = false;
+      applyTransform();
+      return;
+    }
     if (!downActive) return;
     downActive = false;
     const p = toXY(e);
     sendInput({ kind: "mouseup", x: p.x, y: p.y, button: btnName(e.button) });
   }
   function onWinBlur() {
+    panning = false;
+    spaceHeld = false;
     if (!downActive) return;
     downActive = false;
     sendInput({ kind: "mouseup", x: lastPt.x, y: lastPt.y, button: downBtn });
   }
+  function onWinKeyUp(e) {
+    if (e.code === "Space" && spaceHeld) {
+      spaceHeld = false;
+      applyTransform();
+    }
+  }
   window.addEventListener("mousemove", onWinMove);
   window.addEventListener("mouseup", onWinUp);
   window.addEventListener("blur", onWinBlur);
+  window.addEventListener("keyup", onWinKeyUp);
 
   img.addEventListener("mousedown", function (e) {
     e.preventDefault();
     stage.focus();
+    // Non-overlapping pan when zoomed: Pan button ON, Alt+Drag, Space+Drag, or Middle-Click Drag!
+    if (zoom > 1.01 && (panMode || e.altKey || spaceHeld || e.button === 1)) {
+      panning = true;
+      panStartX = e.clientX;
+      panStartY = e.clientY;
+      panScrollL = stage.scrollLeft;
+      panScrollT = stage.scrollTop;
+      applyTransform();
+      return;
+    }
     downActive = true;
     downBtn = btnName(e.button);
     lastPt = toXY(e);
@@ -284,6 +588,17 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
   });
   img.addEventListener("contextmenu", function (e) { e.preventDefault(); });
   img.addEventListener("wheel", function (e) {
+    // Non-overlapping zoom: Alt+Scroll zooms; Shift+Scroll pans horizontally when zoomed; normal scroll ALWAYS scrolls the remote computer!
+    if (e.altKey) {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.25 : -0.25;
+      setZoom(zoom + delta, e);
+      return;
+    }
+    if (zoom > 1.01 && panMode) {
+      // In Pan mode, scroll pans the zoomed viewport natively!
+      return;
+    }
     e.preventDefault();
     const p = toXY(e);
     sendInput({ kind: "wheel", x: p.x, y: p.y, deltaX: e.deltaX, deltaY: e.deltaY });
@@ -310,6 +625,18 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
   stage.addEventListener("keydown", function (e) {
     if (e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta") return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return; // handled by native paste event!
+    // Non-overlapping zoom keyboard shortcuts (Alt+=, Alt+-, Alt+0)
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (e.key === "=" || e.key === "+") { e.preventDefault(); setZoom(zoom + 0.25); return; }
+      if (e.key === "-" || e.key === "_") { e.preventDefault(); setZoom(zoom - 0.25); return; }
+      if (e.key === "0") { e.preventDefault(); setZoom(1.0); showToast("Zoom reset (100%)"); return; }
+    }
+    // When zoomed in, hold Space to pan with left-drag without typing spaces
+    if (zoom > 1.01 && e.code === "Space" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      if (!spaceHeld) { spaceHeld = true; applyTransform(); }
+      return;
+    }
     e.preventDefault();
     if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       sendInput({ kind: "type", text: e.key });
@@ -380,10 +707,15 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
     clearInterval(pollInt);
     clearTimeout(retryTimer);
     clearTimeout(toastTimer);
+    clearTimeout(hudTimer);
+    clearTimeout(boxTimer);
+    clearTimeout(cursorTimer);
+    if (visES) { try { visES.close(); } catch (_) {} visES = null; }
     if (ro) ro.disconnect();
     window.removeEventListener("mousemove", onWinMove);
     window.removeEventListener("mouseup", onWinUp);
     window.removeEventListener("blur", onWinBlur);
+    window.removeEventListener("keyup", onWinKeyUp);
     img.src = "";
   };
   return root;

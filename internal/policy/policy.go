@@ -131,8 +131,10 @@ func (e *Engine) DeleteRule(id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	removed := false
+	// Build fresh slices: Evaluate iterates a lock-free copy of cfg whose slices share
+	// backing arrays, so filtering in place (in[:0]) would race with it.
 	filter := func(in []Rule) []Rule {
-		out := in[:0]
+		out := make([]Rule, 0, len(in))
 		for _, r := range in {
 			if r.ID == id {
 				removed = true
