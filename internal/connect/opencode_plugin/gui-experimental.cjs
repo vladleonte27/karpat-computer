@@ -45,14 +45,20 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
     return r.json();
   }
 
-  // Inject smooth keyframes once for live agent cursor, click ripple & target glow.
-  if (!document.getElementById("kc-agent-vis-style")) {
+  // Inject smooth keyframes once for live agent cursor, double ripple, scan beam, scroll & keycap overlays.
+  if (!document.getElementById("kc-agent-vis-style-v2")) {
     const st = document.createElement("style");
-    st.id = "kc-agent-vis-style";
+    st.id = "kc-agent-vis-style-v2";
     st.textContent =
-      "@keyframes kcRipple{0%{transform:translate(-50%,-50%) scale(.35);opacity:.95}100%{transform:translate(-50%,-50%) scale(2.5);opacity:0}}" +
-      "@keyframes kcPulseDot{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}" +
-      "@keyframes kcTargetIn{0%{opacity:0;transform:scale(.96)}20%{opacity:1;transform:scale(1)}85%{opacity:.95}100%{opacity:0}}";
+      "@keyframes kcRipple{0%{transform:translate(-50%,-50%) scale(.25);opacity:.98}100%{transform:translate(-50%,-50%) scale(2.9);opacity:0}}" +
+      "@keyframes kcImpact{0%{transform:translate(-50%,-50%) scale(.6);opacity:1}100%{transform:translate(-50%,-50%) scale(1.6);opacity:0}}" +
+      "@keyframes kcPulseDot{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.8)}}" +
+      "@keyframes kcCaret{0%,49%{opacity:1}50%,100%{opacity:0}}" +
+      "@keyframes kcScanDown{0%{top:-8%;opacity:0}12%{opacity:.9}88%{opacity:.85}100%{top:102%;opacity:0}}" +
+      "@keyframes kcScrollDown{0%{transform:translate(-50%,-50%) translateY(-16px);opacity:0}20%{opacity:1}80%{opacity:1}100%{transform:translate(-50%,-50%) translateY(18px);opacity:0}}" +
+      "@keyframes kcScrollUp{0%{transform:translate(-50%,-50%) translateY(16px);opacity:0}20%{opacity:1}80%{opacity:1}100%{transform:translate(-50%,-50%) translateY(-18px);opacity:0}}" +
+      "@keyframes kcKeyPop{0%{transform:translate(-50%,8px) scale(.9);opacity:0}18%{transform:translate(-50%,0) scale(1);opacity:1}80%{transform:translate(-50%,0) scale(1);opacity:1}100%{transform:translate(-50%,-6px) scale(.96);opacity:0}}" +
+      "@keyframes kcTrailFade{0%{opacity:.9}100%{opacity:0}}";
     document.head.appendChild(st);
   }
 
@@ -174,24 +180,56 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
   visLayer.style.cssText =
     "position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5;";
 
+  // SVG vector motion trail connecting cursor positions smoothly
+  const trailSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  trailSvg.setAttribute("viewBox", "0 0 100 100");
+  trailSvg.setAttribute("preserveAspectRatio", "none");
+  trailSvg.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:5;";
+
+  // Precision target highlight box with anchored live action label pill
   const targetBox = document.createElement("div");
   targetBox.style.cssText =
-    "display:none;position:absolute;border-radius:6px;border:2px solid #3b82f6;" +
-    "background:rgba(59,130,246,0.14);box-shadow:0 0 0 1px rgba(59,130,246,0.35),0 0 18px rgba(59,130,246,0.45);" +
-    "transition:left .18s ease,top .18s ease,width .18s ease,height .18s ease;";
+    "display:none;position:absolute;border-radius:7px;border:2px solid #3b82f6;" +
+    "background:rgba(59,130,246,0.16);box-shadow:0 0 0 1px rgba(59,130,246,0.45),0 0 22px rgba(59,130,246,0.55),inset 0 0 12px rgba(59,130,246,0.22);" +
+    "transition:left .16s cubic-bezier(.22,1,.36,1),top .16s cubic-bezier(.22,1,.36,1),width .16s ease,height .16s ease;z-index:6;";
+  const boxBadge = document.createElement("div");
+  boxBadge.style.cssText =
+    "position:absolute;left:-2px;top:-24px;display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;" +
+    "background:rgba(10,14,24,0.94);color:#f8fafc;border:1px solid rgba(96,165,250,0.75);" +
+    "font:600 10.5px/1.3 -apple-system,Inter,sans-serif;white-space:nowrap;max-width:240px;overflow:hidden;text-overflow:ellipsis;" +
+    "box-shadow:0 6px 16px rgba(0,0,0,0.55);";
+  targetBox.appendChild(boxBadge);
 
+  // High-contrast glowing Agent Cursor + dynamic label pill
   const agentCursor = document.createElement("div");
   agentCursor.style.cssText =
-    "position:absolute;left:50%;top:50%;opacity:0;pointer-events:none;z-index:7;" +
-    "transition:left .24s cubic-bezier(.22,1,.36,1),top .24s cubic-bezier(.22,1,.36,1),opacity .22s ease;";
+    "position:absolute;left:50%;top:50%;opacity:0;pointer-events:none;z-index:8;" +
+    "transition:left .22s cubic-bezier(.22,1,.36,1),top .22s cubic-bezier(.22,1,.36,1),opacity .22s ease;";
   agentCursor.innerHTML =
-    '<svg width="20" height="20" viewBox="0 0 24 24" style="filter:drop-shadow(0 2px 6px rgba(30,91,255,0.7));display:block;">' +
-    '<path d="M4 3l7.2 17.2 2.4-6.4 6.4-2.4L4 3z" fill="#2563eb" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/></svg>' +
-    '<span data-kc-tag style="position:absolute;left:16px;top:14px;background:rgba(15,23,42,0.92);color:#e2e8f0;' +
-    'border:1px solid rgba(96,165,250,0.5);border-radius:999px;padding:2px 7px;font:600 10px/1.2 -apple-system,Inter,sans-serif;' +
-    'white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.45);">Agent</span>';
+    '<svg data-kc-svg width="24" height="24" viewBox="0 0 24 24" style="filter:drop-shadow(0 0 8px rgba(59,130,246,0.95)) drop-shadow(0 2px 5px rgba(0,0,0,0.75));display:block;transform:translate(-3px,-2px);">' +
+    '<path data-kc-path d="M4 3l7.4 17.6 2.5-6.5 6.5-2.5L4 3z" fill="#3b82f6" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/></svg>' +
+    '<span data-kc-tag style="position:absolute;left:18px;top:16px;background:rgba(10,14,24,0.94);color:#f1f5f9;' +
+    'border:1px solid rgba(96,165,250,0.75);border-radius:999px;padding:2px 8px;font:600 10.5px/1.25 -apple-system,Inter,sans-serif;' +
+    'white-space:nowrap;max-width:190px;overflow:hidden;text-overflow:ellipsis;box-shadow:0 6px 16px rgba(0,0,0,0.55);">Agent</span>';
+  const cursorPath = agentCursor.querySelector("[data-kc-path]");
+  const cursorSvg = agentCursor.querySelector("[data-kc-svg]");
   const cursorTag = agentCursor.querySelector("[data-kc-tag]");
 
+  // AI Vision horizontal scan beam (sweeps top-to-bottom on observe/read)
+  const scanBeam = document.createElement("div");
+  scanBeam.style.cssText =
+    "display:none;position:absolute;left:0;right:0;height:44px;pointer-events:none;z-index:6;" +
+    "background:linear-gradient(180deg,rgba(139,92,246,0) 0%,rgba(139,92,246,0.22) 70%,rgba(96,165,250,0.75) 100%);" +
+    "border-bottom:2px solid rgba(147,197,253,0.9);box-shadow:0 4px 20px rgba(96,165,250,0.55);";
+
+  // Live floating 3-step activity feed (top-left, auto-fades cleanly when idle)
+  const stepFeed = document.createElement("div");
+  stepFeed.style.cssText =
+    "position:absolute;top:12px;left:12px;z-index:16;display:flex;flex-direction:column;gap:4px;" +
+    "max-width:260px;pointer-events:none;opacity:0;transition:opacity .25s ease;";
+
+  visLayer.appendChild(trailSvg);
+  visLayer.appendChild(scanBeam);
   visLayer.appendChild(targetBox);
   visLayer.appendChild(agentCursor);
 
@@ -287,6 +325,7 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
   stage.appendChild(wrap);
   root.appendChild(stage);
   root.appendChild(topHud);
+  root.appendChild(stepFeed);
   root.appendChild(captchaBanner);
   root.appendChild(hudPill);
   root.appendChild(bar);
@@ -363,38 +402,152 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
   const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(fit) : null;
   if (ro) ro.observe(stage);
 
-  // Real-time Agent Visualization Engine driven by /events SSE!
-  let hudTimer = null, boxTimer = null, cursorTimer = null, visES = null;
+  // Real-time Agent Visualization Engine driven by /events SSE (pre-action + post-action)!
+  let hudTimer = null, boxTimer = null, cursorTimer = null, feedTimer = null, scanTimer = null, visES = null;
+  let lastCurX = null, lastCurY = null, lastPreVisualTs = 0;
+  const recentSteps = [];
+
+  function pushStepFeed(tag, text, color, done) {
+    const clean = String(text || "").replace(/\s+/g, " ").trim().slice(0, 44);
+    if (!clean) return;
+    if (done && recentSteps.length > 0 && !recentSteps[0].done) {
+      recentSteps[0] = { tag: tag, text: clean, color: color, done: true };
+    } else {
+      if (recentSteps.length > 0 && !recentSteps[0].done) recentSteps[0].done = true;
+      recentSteps.unshift({ tag: tag, text: clean, color: color, done: !!done });
+      if (recentSteps.length > 3) recentSteps.length = 3;
+    }
+    stepFeed.innerHTML = "";
+    recentSteps.forEach(function (st, idx) {
+      const row = document.createElement("div");
+      const alpha = idx === 0 ? "0.95" : (idx === 1 ? "0.68" : "0.42");
+      row.style.cssText =
+        "display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;" +
+        "background:rgba(10,14,22,0.84);border:1px solid " + (idx === 0 ? st.color + "77" : "rgba(255,255,255,0.08)") + ";" +
+        "backdrop-filter:blur(8px);color:#eef2ff;font:500 10.5px/1.25 -apple-system,Inter,sans-serif;" +
+        "opacity:" + alpha + ";box-shadow:0 4px 12px rgba(0,0,0,0.4);max-width:250px;";
+      const icon = document.createElement("span");
+      icon.style.cssText = st.done
+        ? "color:" + st.color + ";font-weight:700;font-size:10px;flex-shrink:0;"
+        : "width:6px;height:6px;border-radius:50%;background:" + st.color + ";flex-shrink:0;animation:kcPulseDot 1.1s ease-in-out infinite;";
+      if (st.done) icon.textContent = "✓";
+      const lbl = document.createElement("span");
+      lbl.style.cssText = "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+      lbl.textContent = st.tag + " · " + st.text;
+      row.appendChild(icon);
+      row.appendChild(lbl);
+      stepFeed.appendChild(row);
+    });
+    stepFeed.style.opacity = "1";
+    clearTimeout(feedTimer);
+    feedTimer = setTimeout(function () { stepFeed.style.opacity = "0"; }, 6500);
+  }
+
+  function spawnTrail(x1, y1, x2, y2, color) {
+    if (x1 === null || y1 === null) return;
+    if (Math.hypot(x2 - x1, y2 - y1) < 2) return;
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", x1.toFixed(2));
+    line.setAttribute("y1", y1.toFixed(2));
+    line.setAttribute("x2", x2.toFixed(2));
+    line.setAttribute("y2", y2.toFixed(2));
+    line.setAttribute("stroke", color || "#3b82f6");
+    line.setAttribute("stroke-width", "0.45");
+    line.setAttribute("stroke-dasharray", "1.4 0.9");
+    line.setAttribute("stroke-linecap", "round");
+    line.style.animation = "kcTrailFade 780ms ease-out forwards";
+    trailSvg.appendChild(line);
+    setTimeout(function () { line.remove(); }, 820);
+  }
+
   function spawnRipple(pctX, pctY, color) {
-    const r = document.createElement("div");
-    r.style.cssText =
-      "position:absolute;left:" + pctX + "%;top:" + pctY + "%;width:28px;height:28px;border-radius:50%;" +
-      "border:2px solid " + (color || "#3b82f6") + ";background:rgba(59,130,246,0.18);pointer-events:none;z-index:6;" +
-      "animation:kcRipple 550ms cubic-bezier(.16,1,.3,1) forwards;";
-    visLayer.appendChild(r);
-    setTimeout(function () { r.remove(); }, 600);
+    // Double concentric expanding rings + crisp impact center flash
+    [0, 120].forEach(function (delay) {
+      setTimeout(function () {
+        if (!alive) return;
+        const r = document.createElement("div");
+        r.style.cssText =
+          "position:absolute;left:" + pctX + "%;top:" + pctY + "%;width:30px;height:30px;border-radius:50%;" +
+          "border:2.5px solid " + (color || "#3b82f6") + ";background:" + (color || "#3b82f6") + "24;pointer-events:none;z-index:7;" +
+          "box-shadow:0 0 14px " + (color || "#3b82f6") + "88;" +
+          "animation:kcRipple 650ms cubic-bezier(.16,1,.3,1) forwards;";
+        visLayer.appendChild(r);
+        setTimeout(function () { r.remove(); }, 680);
+      }, delay);
+    });
+    const dot = document.createElement("div");
+    dot.style.cssText =
+      "position:absolute;left:" + pctX + "%;top:" + pctY + "%;width:10px;height:10px;border-radius:50%;" +
+      "background:#ffffff;border:2px solid " + (color || "#3b82f6") + ";pointer-events:none;z-index:7;" +
+      "animation:kcImpact 360ms ease-out forwards;";
+    visLayer.appendChild(dot);
+    setTimeout(function () { dot.remove(); }, 390);
+  }
+
+  function spawnScrollIndicator(label) {
+    const isUp = /\bup\b/i.test(label);
+    const el = document.createElement("div");
+    el.style.cssText =
+      "position:absolute;left:50%;top:50%;z-index:8;display:inline-flex;align-items:center;gap:6px;" +
+      "padding:6px 14px;border-radius:999px;background:rgba(10,14,24,0.88);border:1px solid rgba(56,189,248,0.65);" +
+      "color:#e0f2fe;font:600 11.5px/1.2 -apple-system,Inter,sans-serif;pointer-events:none;" +
+      "box-shadow:0 8px 24px rgba(0,0,0,0.5);animation:" + (isUp ? "kcScrollUp" : "kcScrollDown") + " 950ms cubic-bezier(.22,1,.36,1) forwards;";
+    el.textContent = (isUp ? "↑ Scrolling " : "↓ Scrolling ") + label;
+    visLayer.appendChild(el);
+    setTimeout(function () { el.remove(); }, 980);
+  }
+
+  function spawnKeycap(combo) {
+    const pretty = String(combo || "").replace(/\bEnter\b/i, "↵ Enter").replace(/\bEscape\b/i, "Esc").replace(/\bControl\b/i, "Ctrl");
+    const el = document.createElement("div");
+    el.style.cssText =
+      "position:absolute;left:50%;bottom:84px;z-index:17;display:inline-flex;align-items:center;gap:6px;" +
+      "padding:6px 14px;border-radius:8px;background:rgba(15,20,32,0.94);border:1px solid rgba(167,139,250,0.7);" +
+      "border-bottom:3px solid rgba(139,92,246,0.9);color:#f5f3ff;font:600 12px/1.1 ui-monospace,SFMono-Regular,Menlo,monospace;" +
+      "pointer-events:none;box-shadow:0 8px 22px rgba(0,0,0,0.55);animation:kcKeyPop 1350ms ease forwards;";
+    el.textContent = "⌨ " + pretty;
+    root.appendChild(el);
+    setTimeout(function () { el.remove(); }, 1400);
+  }
+
+  function triggerScanBeam() {
+    scanBeam.style.display = "block";
+    scanBeam.style.animation = "none";
+    void scanBeam.offsetWidth;
+    scanBeam.style.animation = "kcScanDown 620ms cubic-bezier(.4,0,.2,1) forwards";
+    clearTimeout(scanTimer);
+    scanTimer = setTimeout(function () { scanBeam.style.display = "none"; }, 650);
   }
 
   function visualizeAgentEvent(ev) {
     if (!ev || !ev.cmd) return;
-    const cmd = String(ev.cmd);
-    if (cmd.indexOf("human.") === 0 || cmd === "dialog.open" || cmd === "dialog.closed") return;
+    const rawCmd = String(ev.cmd);
+    if (rawCmd.indexOf("human.") === 0 || rawCmd === "dialog.open" || rawCmd === "dialog.closed") return;
+
+    const isPreVisual = rawCmd.indexOf("visual.") === 0;
+    const cmd = isPreVisual ? rawCmd.slice(7) : rawCmd;
 
     // Color & label by verb
     let color = "#3b82f6";
     let tag = "Agent";
     if (cmd === "click" || cmd === "dblclick" || cmd === "rclick" || cmd === "click_xy") {
-      color = "#3b82f6"; tag = "Clicking";
+      color = "#3b82f6"; tag = "Click";
+    } else if (cmd === "hover") {
+      color = "#06b6d4"; tag = "Hover";
     } else if (cmd === "fill" || cmd === "type" || cmd === "select") {
-      color = "#22c55e"; tag = "Typing";
+      color = "#22c55e"; tag = "Type";
     } else if (cmd === "vault_fill" || cmd === "vault_login") {
       color = "#f59e0b"; tag = "Vault 🔒";
-    } else if (cmd === "observe" || cmd === "snapshot" || cmd === "read") {
-      color = "#8b5cf6"; tag = "Looking";
+    } else if (cmd === "scroll") {
+      color = "#38bdf8"; tag = "Scroll";
+    } else if (cmd === "press") {
+      color = "#a855f7"; tag = "Key";
+    } else if (cmd === "observe" || cmd === "snapshot" || cmd === "read" || cmd === "scan") {
+      color = "#8b5cf6"; tag = cmd === "read" ? "Read" : "Look";
     } else if (cmd === "open" || cmd === "tab_new" || cmd === "tab_switch") {
-      color = "#06b6d4"; tag = "Navigating";
-    } else if (cmd === "exec" || cmd === "job.start" || cmd === "script.run") {
-      color = "#10b981"; tag = "Running";
+      color = "#06b6d4"; tag = "Navigate";
+    } else if (cmd === "exec" || cmd === "job.start" || cmd === "run_script") {
+      color = "#10b981"; tag = "Run";
     } else if (cmd.indexOf("swarm.") === 0) {
       color = "#ec4899"; tag = "Swarm";
     }
@@ -402,17 +555,17 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
     // Update live CAPTCHA warning banner immediately on SSE events
     if (ev.stop_class === "captcha_detected") {
       setCaptchaWarning(true);
-    } else if (ev.stop_class === "" && (cmd === "observe" || cmd === "snapshot" || cmd === "open" || cmd === "click")) {
+    } else if (ev.stop_class === "" && !isPreVisual && (cmd === "observe" || cmd === "snapshot" || cmd === "open" || cmd === "click")) {
       setCaptchaWarning(false);
     }
 
-    // Update top-left status dot + floating HUD pill
+    const summary = String(ev.text || cmd).slice(0, 88);
+    // Update top status dot, floating HUD pill, and 3-step feed
     actDot.style.background = color;
     actDot.style.opacity = "1";
     hudDot.style.background = color;
-    const summary = String(ev.text || cmd).slice(0, 88);
     hudText.textContent = tag + " · " + summary;
-    hudPill.style.borderColor = color + "55";
+    hudPill.style.borderColor = color + "77";
     hudPill.style.opacity = "1";
     hudPill.style.transform = "translateX(-50%) translateY(0)";
     clearTimeout(hudTimer);
@@ -420,26 +573,50 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
       hudPill.style.opacity = "0";
       hudPill.style.transform = "translateX(-50%) translateY(6px)";
       actDot.style.background = "#22c55e";
-    }, 3600);
+    }, 3800);
 
-    // If the event includes a target element bounding box, glide cursor + highlight element!
-    if (ev.box && typeof ev.box.x === "number" && typeof ev.box.y === "number" && vw > 0 && vh > 0) {
+    if (cmd !== "scan") {
+      pushStepFeed(tag, summary, color, !isPreVisual);
+    }
+
+    // Specialized non-box animations (scroll, keycap, vision scan beam)
+    if (isPreVisual) {
+      if (cmd === "scroll") spawnScrollIndicator(summary);
+      if (cmd === "press") spawnKeycap(summary);
+      if (cmd === "scan" || cmd === "read") triggerScanBeam();
+    }
+
+    // Precision target cursor + highlight box + ripples:
+    // Prefer pre-action visual.* boxes so the cursor & ripple land ON the button BEFORE navigation!
+    const isSpatialVerb = cmd === "click" || cmd === "dblclick" || cmd === "rclick" || cmd === "click_xy" || cmd === "fill" || cmd === "vault_fill" || cmd === "hover" || cmd === "select";
+    if (isPreVisual && isSpatialVerb) {
+      lastPreVisualTs = Date.now();
+    }
+    const skipStalePostBox = !isPreVisual && isSpatialVerb && (Date.now() - lastPreVisualTs < 6500);
+
+    if (!skipStalePostBox && ev.box && typeof ev.box.x === "number" && typeof ev.box.y === "number" && vw > 0 && vh > 0) {
       const bx = Math.max(0, Math.min(vw, ev.box.x));
       const by = Math.max(0, Math.min(vh, ev.box.y));
-      const bw = Math.max(12, Math.min(vw - bx, ev.box.w || 24));
-      const bh = Math.max(12, Math.min(vh - by, ev.box.h || 24));
+      const bw = Math.max(16, Math.min(vw - bx, ev.box.w || 28));
+      const bh = Math.max(16, Math.min(vh - by, ev.box.h || 28));
       const cxPct = ((bx + bw / 2) / vw) * 100;
       const cyPct = ((by + bh / 2) / vh) * 100;
+
+      spawnTrail(lastCurX, lastCurY, cxPct, cyPct, color);
+      lastCurX = cxPct;
+      lastCurY = cyPct;
 
       agentCursor.style.left = cxPct.toFixed(2) + "%";
       agentCursor.style.top = cyPct.toFixed(2) + "%";
       agentCursor.style.opacity = "1";
+      if (cursorPath) cursorPath.setAttribute("fill", color);
+      if (cursorSvg) cursorSvg.style.filter = "drop-shadow(0 0 8px " + color + ") drop-shadow(0 2px 5px rgba(0,0,0,0.75))";
       if (cursorTag) {
-        cursorTag.textContent = tag;
-        cursorTag.style.borderColor = color + "88";
+        cursorTag.textContent = tag + (summary ? " · " + summary.slice(0, 26) : "");
+        cursorTag.style.borderColor = color + "aa";
       }
       clearTimeout(cursorTimer);
-      cursorTimer = setTimeout(function () { agentCursor.style.opacity = "0"; }, 4200);
+      cursorTimer = setTimeout(function () { agentCursor.style.opacity = "0"; }, 4800);
 
       targetBox.style.display = "block";
       targetBox.style.left = ((bx / vw) * 100).toFixed(2) + "%";
@@ -447,10 +624,20 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
       targetBox.style.width = ((bw / vw) * 100).toFixed(2) + "%";
       targetBox.style.height = ((bh / vh) * 100).toFixed(2) + "%";
       targetBox.style.borderColor = color;
-      targetBox.style.background = color + "22";
-      targetBox.style.boxShadow = "0 0 0 1px " + color + "55, 0 0 18px " + color + "66";
+      targetBox.style.background = color + "24";
+      targetBox.style.boxShadow = "0 0 0 1px " + color + "66, 0 0 22px " + color + "77, inset 0 0 12px " + color + "26";
+      boxBadge.style.borderColor = color + "aa";
+      boxBadge.style.top = by < 36 ? "calc(100% + 4px)" : "-24px";
+      if (cmd === "fill" || cmd === "vault_fill") {
+        boxBadge.innerHTML =
+          '<span style="color:' + color + '">⌨</span><span>' + tag + " " +
+          summary.replace(/</g, "&lt;") +
+          '</span><span style="display:inline-block;width:2px;height:11px;background:' + color + ';animation:kcCaret .75s steps(1) infinite;"></span>';
+      } else {
+        boxBadge.textContent = tag + (summary ? " · " + summary.slice(0, 32) : "");
+      }
       clearTimeout(boxTimer);
-      boxTimer = setTimeout(function () { targetBox.style.display = "none"; }, 2200);
+      boxTimer = setTimeout(function () { targetBox.style.display = "none"; }, 2400);
 
       if (cmd === "click" || cmd === "dblclick" || cmd === "rclick" || cmd === "click_xy" || cmd === "fill" || cmd === "vault_fill") {
         spawnRipple(cxPct, cyPct, color);

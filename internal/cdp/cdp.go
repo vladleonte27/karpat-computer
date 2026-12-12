@@ -124,6 +124,9 @@ type Browser struct {
 	viewerCount  int
 	casting      bool
 
+	visMu    sync.RWMutex
+	onVisual func(cmd, label string, box *Box) bool
+
 	closed    atomic.Bool
 	closeOnce sync.Once
 	done      chan struct{}
@@ -1014,11 +1017,38 @@ func (b *Browser) waitSettle(ctx context.Context, maxWait time.Duration) {
 	}
 }
 
+// SetVisualCallback registers a live pre-action telemetry hook (used to stream cursor/box/typing
+// overlays over SSE BEFORE clicks/navigations commit). Return true if at least one live viewer is watching.
+func (b *Browser) SetVisualCallback(fn func(cmd, label string, box *Box) bool) {
+	b.visMu.Lock()
+	b.onVisual = fn
+	b.visMu.Unlock()
+}
+
+func (b *Browser) emitVisual(cmd, label string, box *Box) bool {
+	b.visMu.RLock()
+	fn := b.onVisual
+	b.visMu.RUnlock()
+	if fn == nil {
+		return false
+	}
+	return fn(cmd, label, box)
+}
+
+func clipLabel(s string, maxLen int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\n", " "), "\r", " "))
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen-1] + "…"
+}
+
 // Open navigates to targetURL, waits for settle, invalidates stale refs, and checks stop classes.
 func (b *Browser) Open(ctx context.Context, targetURL string) (ActionOutcome, error) {
 	if !strings.Contains(targetURL, "://") && !strings.HasPrefix(targetURL, "about:") {
 		targetURL = "https://" + targetURL
 	}
+	b.emitVisual("visual.open", clipLabel(targetURL, 64), nil)
 	if _, err := b.Call(ctx, "Page.navigate", map[string]any{"url": targetURL}); err != nil {
 		return ActionOutcome{}, err
 	}
@@ -1043,6 +1073,7 @@ func (b *Browser) Open(ctx context.Context, targetURL string) (ActionOutcome, er
 // Snapshot pulls CDP's full accessibility tree, compacts it via Ghost's snap rules, and stores fresh refs.
 // Always retains the full page ref map (up to 600 refs) so a small maxLines display limit never orphans later refs.
 func (b *Browser) Snapshot(ctx context.Context, interactive bool, maxLines int) (snap.Result, string, string, error) {
+	b.emitVisual("visual.scan", "Scanning page controls", nil)
 	raw, err := b.Call(ctx, "Accessibility.getFullAXTree", nil)
 	if err != nil {
 		return snap.Result{}, "", "", err
@@ -1267,6 +1298,14 @@ func (b *Browser) ClickRef(ctx context.Context, target, button string, clickCoun
 	}
 	cx := box.X + box.W/2
 	cy := box.Y + box.H/2
+	dBox := b.desktopBox(ctx, box)
+	lbl := clipLabel(entry.Name, 44)
+	if lbl == "" {
+		lbl = entry.Role
+	}
+	if b.emitVisual("visual.click", lbl, &dBox) {
+		time.Sleep(160 * time.Millisecond)
+	}
 	b.ShowPointer(ctx, cx, cy)
 	_ = b.DispatchMouse(ctx, "mouseMoved", cx, cy, "none", 0, 0, 0)
 	_ = b.DispatchMouse(ctx, "mousePressed", cx, cy, button, clickCount, 0, 0)
@@ -1305,7 +1344,6 @@ func (b *Browser) ClickRef(ctx context.Context, target, button string, clickCoun
 	} else {
 		summary = fmt.Sprintf("clicked %s (%s %q) -> no change", target, entry.Role, entry.Name)
 	}
-	dBox := b.desktopBox(ctx, box)
 	return ActionOutcome{
 		Summary:    summary,
 		Changed:    changed,
@@ -1327,6 +1365,11 @@ func (b *Browser) FillRef(ctx context.Context, target, text string, pressEnter b
 	}
 	cx := box.X + box.W/2
 	cy := box.Y + box.H/2
+	dBox := b.desktopBox(ctx, box)
+	preview := clipLabel(text, 36)
+	if b.emitVisual("visual.fill", fmt.Sprintf("%q", preview), &dBox) {
+		time.Sleep(130 * time.Millisecond)
+	}
 	b.ShowPointer(ctx, cx, cy)
 	_, _ = b.Call(ctx, "DOM.focus", map[string]any{"backendNodeId": entry.BackendDOMNodeID})
 	_ = b.DispatchMouse(ctx, "mousePressed", cx, cy, "left", 1, 0, 0)
@@ -1339,8 +1382,8 @@ func (b *Browser) FillRef(ctx context.Context, target, text string, pressEnter b
 	if _, err := b.Call(ctx, "Input.insertText", map[string]any{"text": text}); err != nil {
 		return ActionOutcome{}, err
 	}
-	dBox := b.desktopBox(ctx, box)
 	if pressEnter {
+		b.emitVisual("visual.press", "Enter", &dBox)
 		_ = b.DispatchKey(ctx, "keyDown", "Enter", "\r", 0)
 		_ = b.DispatchKey(ctx, "keyUp", "Enter", "", 0)
 		b.waitSettle(ctx, 4*time.Second)
@@ -1403,6 +1446,7 @@ func (b *Browser) PressKey(ctx context.Context, combo string) (ActionOutcome, er
 	} else if len(key) == 1 && mods == 0 {
 		txt = key
 	}
+	b.emitVisual("visual.press", combo, nil)
 	_ = b.DispatchKey(ctx, "keyDown", key, txt, mods)
 	_ = b.DispatchKey(ctx, "keyUp", key, "", mods)
 	if key == "Enter" {
@@ -1429,6 +1473,7 @@ func (b *Browser) Scroll(ctx context.Context, dir string, pixels int) (ActionOut
 	if strings.EqualFold(dir, "up") {
 		dy = -dy
 	}
+	b.emitVisual("visual.scroll", fmt.Sprintf("%s %dpx", strings.ToLower(dir), pixels), nil)
 	_ = b.DispatchMouse(ctx, "mouseWheel", float64(b.cfg.Width)/2, float64(b.cfg.Height)/2, "none", 0, 0, dy)
 	time.Sleep(150 * time.Millisecond)
 	b.InvalidateRefs()
@@ -1447,6 +1492,7 @@ func (b *Browser) Scroll(ctx context.Context, dir string, pixels int) (ActionOut
 // ReadText extracts clean visible body text (capped for token efficiency),
 // auto-settling briefly if the page is mid-navigation so reads after fill+enter never return empty.
 func (b *Browser) ReadText(ctx context.Context, maxChars int) (string, string, string) {
+	b.emitVisual("visual.read", "Reading page text", nil)
 	if maxChars <= 0 {
 		maxChars = 4000
 	}

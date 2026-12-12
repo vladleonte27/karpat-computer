@@ -195,6 +195,9 @@ func New(cfg Config) (*Server, error) {
 	if disp := srv.effectiveDisplay(); disp != "" {
 		srv.jobs.SetDisplay(disp)
 	}
+	if srv.browser != nil {
+		srv.browser.SetVisualCallback(srv.broadcastVisual)
+	}
 	return srv, nil
 }
 
@@ -588,6 +591,28 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+// broadcastVisual streams an immediate pre-action visual cue (cursor glide, focus box,
+// typing bubble, scroll chevron, scan beam) over SSE without polluting the audit log.
+// Returns true if at least one live viewer is currently subscribed.
+func (s *Server) broadcastVisual(cmd, text string, box *cdp.Box) bool {
+	entry := ActionLogEntry{
+		Timestamp: float64(time.Now().UnixMilli()) / 1000.0,
+		Cmd:       cmd,
+		Text:      text,
+		Box:       box,
+	}
+	s.sseMu.Lock()
+	n := len(s.sseClients)
+	for ch := range s.sseClients {
+		select {
+		case ch <- entry:
+		default:
+		}
+	}
+	s.sseMu.Unlock()
+	return n > 0
 }
 
 func (s *Server) recordAction(cmd, text string, box *cdp.Box, url, title, stopCls, stopRsn string) {

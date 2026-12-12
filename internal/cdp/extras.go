@@ -168,6 +168,10 @@ func (b *Browser) VaultFillRef(ctx context.Context, target, secretValue, vaultLa
 	}
 	cx := box.X + box.W/2
 	cy := box.Y + box.H/2
+	dBox := b.desktopBox(ctx, box)
+	if b.emitVisual("visual.vault_fill", "Vault ••••••••", &dBox) {
+		time.Sleep(130 * time.Millisecond)
+	}
 	b.ShowPointer(ctx, cx, cy)
 	_, _ = b.Call(ctx, "DOM.focus", map[string]any{"backendNodeId": entry.BackendDOMNodeID})
 	_ = b.DispatchMouse(ctx, "mousePressed", cx, cy, "left", 1, 0, 0)
@@ -187,7 +191,6 @@ func (b *Browser) VaultFillRef(ctx context.Context, target, secretValue, vaultLa
 	b.InvalidateRefs()
 	_, _ = b.CaptureFrame(ctx, 68)
 	u, t := b.PageInfo(ctx)
-	dBox := b.desktopBox(ctx, box)
 	return ActionOutcome{
 		Summary:   fmt.Sprintf("vault-filled %s (%s %q) from encrypted vault (%s) [redacted]", target, entry.Role, entry.Name, vaultLabel),
 		Changed:   true,
@@ -207,12 +210,17 @@ func (b *Browser) HoverRef(ctx context.Context, target string) (ActionOutcome, e
 	}
 	cx := box.X + box.W/2
 	cy := box.Y + box.H/2
+	dBox := b.desktopBox(ctx, box)
+	lbl := clipLabel(entry.Name, 44)
+	if lbl == "" {
+		lbl = entry.Role
+	}
+	b.emitVisual("visual.hover", lbl, &dBox)
 	b.ShowPointer(ctx, cx, cy)
 	_ = b.DispatchMouse(ctx, "mouseMoved", cx, cy, "none", 0, 0, 0)
 	time.Sleep(150 * time.Millisecond)
 	_, _ = b.CaptureFrame(ctx, 68)
 	u, t := b.PageInfo(ctx)
-	dBox := b.desktopBox(ctx, box)
 	return ActionOutcome{
 		Summary:   fmt.Sprintf("hovered %s (%s %q)", target, entry.Role, entry.Name),
 		Changed:   true,
@@ -304,6 +312,10 @@ func (b *Browser) ClickXY(ctx context.Context, x, y float64, button string) (Act
 	if button == "" {
 		button = "left"
 	}
+	dBox := b.desktopBox(ctx, Box{X: x - 12, Y: y - 12, W: 24, H: 24})
+	if b.emitVisual("visual.click", fmt.Sprintf("(%d, %d)", int(x), int(y)), &dBox) {
+		time.Sleep(140 * time.Millisecond)
+	}
 	b.ShowPointer(ctx, x, y)
 	_ = b.DispatchMouse(ctx, "mouseMoved", x, y, "none", 0, 0, 0)
 	_ = b.DispatchMouse(ctx, "mousePressed", x, y, button, 1, 0, 0)
@@ -312,7 +324,6 @@ func (b *Browser) ClickXY(ctx context.Context, x, y float64, button string) (Act
 	b.InvalidateRefs()
 	_, _ = b.CaptureFrame(ctx, 68)
 	u, t := b.PageInfo(ctx)
-	dBox := b.desktopBox(ctx, Box{X: x - 8, Y: y - 8, W: 16, H: 16})
 	return ActionOutcome{
 		Summary:   fmt.Sprintf("clicked (%d,%d) on %s", int(x), int(y), u),
 		Changed:   true,
