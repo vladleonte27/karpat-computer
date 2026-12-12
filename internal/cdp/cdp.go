@@ -353,12 +353,9 @@ func Start(cfg Config) (*Browser, error) {
 func chromeArgs(cfg Config, displayEnv string, port int, root bool) []string {
 	winW, winH := cfg.Width, cfg.Height
 	if cfg.DisplayEnv != "" {
-		// Restore size when un-maximized: leave room around the window and for the dock.
-		if winW > 24 {
-			winW -= 24
-		}
-		if winH > 54 {
-			winH -= 54
+		// Flush full-width browser window down to the bottom dock (zero side gap).
+		if winH > 40 {
+			winH -= 40
 		}
 	}
 	args := []string{
@@ -396,8 +393,8 @@ func chromeArgs(cfg Config, displayEnv string, port int, root bool) []string {
 	case displayEnv == "":
 		args = append([]string{"--headless=new", "--disable-gpu"}, args...)
 	case cfg.DisplayEnv != "":
-		// Full desktop: a normal maximized browser window, like a real computer.
-		args = append([]string{"--ozone-platform=x11", "--window-position=12,8", "--start-maximized"}, args...)
+		// Full desktop: flush edge-to-edge maximized browser window, zero side gap.
+		args = append([]string{"--ozone-platform=x11", "--window-position=0,0", "--start-maximized"}, args...)
 	default:
 		args = append([]string{"--ozone-platform=x11", "--window-position=0,0"}, args...)
 	}

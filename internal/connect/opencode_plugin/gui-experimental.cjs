@@ -45,20 +45,18 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
     return r.json();
   }
 
-  // Ultra-minimal hairline top bar (34px, zero Chrome/Terminal/Files/Paste clutter)
+  // Whisper-thin control strip (30px): no duplicate online dot, no "Desktop", no "13 MB" clutter.
+  // The OpenCode tab above already shows "● Computer".
   const bar = document.createElement("div");
   bar.style.cssText =
-    "height:34px;padding:0 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;" +
-    "background:#111318;border-bottom:1px solid rgba(255,255,255,0.07);flex-shrink:0;";
+    "height:30px;padding:0 8px;display:flex;align-items:center;justify-content:space-between;gap:8px;" +
+    "background:#101216;border-bottom:1px solid rgba(255,255,255,0.06);flex-shrink:0;";
 
   const left = document.createElement("div");
-  left.style.cssText = "display:flex;align-items:center;gap:7px;min-width:0;";
-  const dot = document.createElement("span");
-  dot.style.cssText = "width:7px;height:7px;border-radius:50%;background:#525866;flex-shrink:0;transition:background .2s;";
+  left.style.cssText = "display:flex;align-items:center;gap:6px;min-width:0;";
   const meta = document.createElement("span");
-  meta.textContent = "Connecting…";
-  meta.style.cssText = "font-size:11.5px;color:#8e95a3;font-variant-numeric:tabular-nums;white-space:nowrap;";
-  left.appendChild(dot);
+  meta.textContent = "";
+  meta.style.cssText = "font-size:11px;color:#8e95a3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
   left.appendChild(meta);
 
   const right = document.createElement("div");
@@ -103,18 +101,17 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
   bar.appendChild(left);
   bar.appendChild(right);
 
-  // Full-bleed live computer canvas stage
+  // Full-bleed edge-to-edge live computer stage (zero inner padding/bezel fold)
   const stage = document.createElement("div");
   stage.tabIndex = 0;
   stage.style.cssText =
     "flex:1;min-height:0;display:flex;align-items:center;justify-content:center;" +
-    "background:#090a0d;position:relative;outline:none;overflow:hidden;padding:4px;";
+    "background:#090a0d;position:relative;outline:none;overflow:hidden;padding:0;";
 
   const wrap = document.createElement("div");
   wrap.style.cssText =
     "position:relative;display:flex;align-items:center;justify-content:center;" +
-    "max-width:100%;max-height:100%;border-radius:7px;overflow:hidden;" +
-    "box-shadow:0 12px 36px rgba(0,0,0,0.55);border:1px solid rgba(255,255,255,0.08);";
+    "max-width:100%;max-height:100%;overflow:hidden;";
 
   const img = document.createElement("img");
   img.alt = "Karpat Computer";
@@ -155,11 +152,11 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
   root.appendChild(bar);
   root.appendChild(stage);
 
-  // Fit live image cleanly into the stage while preserving native 1440x900 aspect
+  // Fit live image edge-to-edge into the stage while preserving native 1440x900 aspect
   let vw = 1440, vh = 900, teaching = false, humanHeld = false;
   function fit() {
-    const sw = Math.max(80, stage.clientWidth - 10);
-    const sh = Math.max(60, stage.clientHeight - 10);
+    const sw = Math.max(80, stage.clientWidth);
+    const sh = Math.max(60, stage.clientHeight);
     img.style.maxWidth = sw + "px";
     img.style.maxHeight = sh + "px";
   }
@@ -172,16 +169,15 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
   function connectStream() {
     if (!alive) return;
     img.onload = function () {
-      dot.style.background = "#22c55e";
+      meta.textContent = "";
       fit();
       if (img.src.indexOf("/frame.jpg") !== -1) {
-        img.onload = function () { dot.style.background = "#22c55e"; };
+        img.onload = function () { meta.textContent = ""; };
         img.src = withTok("/stream?r=" + Date.now());
       }
     };
     img.onerror = function () {
-      dot.style.background = "#ef4444";
-      meta.textContent = "Offline — retrying…";
+      meta.textContent = "Reconnecting…";
       clearTimeout(retryTimer);
       retryTimer = setTimeout(connectStream, 1800);
     };
@@ -196,14 +192,13 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
       const d = await api("/log");
       if (!d || !d.ok) return;
       if (d.vw && d.vh) { vw = d.vw; vh = d.vh; }
-      dot.style.background = "#22c55e";
-      meta.textContent = (d.desktop && d.desktop.running ? "Desktop" : "Browser") + " · " + (d.rss_mb || 0) + " MB";
+      meta.textContent = "";
       humanHeld = !!d.held;
       teaching = !!(d.recording && d.recording.active);
       teachBtn.innerHTML = teaching
         ? '<span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span><span>Stop &amp; save</span>'
         : '<span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span><span>Teach</span>';
-      wrap.style.borderColor = teaching ? "rgba(239,68,68,0.65)" : "rgba(255,255,255,0.08)";
+      wrap.style.outline = teaching ? "2px solid rgba(239,68,68,0.75)" : "none";
       pauseBtn.style.color = humanHeld ? "#4ade80" : "#d7dbe3";
     } catch (_) {}
   }
@@ -479,10 +474,10 @@ function startDialogWatcher(ctx, baseURL, token) {
 
     const card = document.createElement("div");
     card.style.cssText =
-      "width:440px;max-width:92vw;background:#14161b;color:#eef0f4;" +
-      "border:1px solid rgba(255,255,255,0.12);border-radius:14px;padding:18px 20px;" +
-      "box-shadow:0 24px 64px rgba(0,0,0,0.68);display:flex;flex-direction:column;gap:12px;" +
-      "font:13px/1.45 -apple-system,BlinkMacSystemFont,Inter,sans-serif;";
+      "width:100%;box-sizing:border-box;background:#16181e;color:#eef0f4;" +
+      "border:1px solid rgba(255,255,255,0.11);border-radius:12px;padding:13px 15px;" +
+      "box-shadow:0 8px 28px rgba(0,0,0,0.38);display:flex;flex-direction:column;gap:9px;" +
+      "font:12.5px/1.45 -apple-system,BlinkMacSystemFont,Inter,sans-serif;";
 
     // Header badge + title
     const top = document.createElement("div");
@@ -665,28 +660,59 @@ function startDialogWatcher(ctx, baseURL, token) {
     return card;
   }
 
+  function findInlineComposerHost() {
+    // Locate the active conversation composer inside OpenCode's left chat column
+    // so the dialog mounts inline right above the prompt input (like native question cards)
+    // without blocking the screen or the live Computer panel.
+    const input =
+      document.querySelector('[data-pane-row] [contenteditable="true"]') ||
+      document.querySelector('[data-pane-row] textarea') ||
+      document.querySelector('main [contenteditable="true"]') ||
+      document.querySelector('main textarea');
+    if (input) {
+      let el = input;
+      while (el && el.parentElement && el.parentElement !== document.body) {
+        const r = el.getBoundingClientRect();
+        const pr = el.parentElement.getBoundingClientRect();
+        if (pr.height > r.height * 1.8 && r.width >= 220 && r.bottom > window.innerHeight - 200) {
+          return { parent: el.parentElement, before: el };
+        }
+        el = el.parentElement;
+      }
+    }
+    return null;
+  }
+
   function presentDialog(req) {
     if (!req || !req.id || openDialogs.has(req.id)) return;
-    // Prefer OpenCode Desktop's native modal dialog overlay if available, else self-contained centered backdrop.
-    const bg = document.createElement("div");
-    bg.style.cssText =
-      "position:fixed;inset:0;z-index:10050;background:rgba(5,7,11,0.68);backdrop-filter:blur(5px);" +
-      "display:flex;align-items:center;justify-content:center;padding:16px;";
+    const host = findInlineComposerHost();
+    const wrapper = document.createElement("div");
     let closed = false;
     function closeUI() {
       if (closed) return;
       closed = true;
       window.removeEventListener("keydown", onEsc);
-      bg.remove();
+      wrapper.remove();
     }
     const card = buildDialogCard(req, closeUI);
     function onEsc(e) {
       if (e.key === "Escape") card._onDismiss();
     }
     window.addEventListener("keydown", onEsc);
-    bg.addEventListener("click", function (e) { if (e.target === bg) card._onDismiss(); });
-    bg.appendChild(card);
-    document.body.appendChild(bg);
+
+    if (host) {
+      // Mount inline right above the conversation composer — zero backdrop, zero screen block!
+      wrapper.style.cssText =
+        "width:100%;max-width:760px;margin:0 auto 8px auto;padding:0 12px;box-sizing:border-box;flex-shrink:0;";
+      wrapper.appendChild(card);
+      host.parent.insertBefore(wrapper, host.before);
+    } else {
+      // Non-blocking bottom-left dock fallback when no composer is mounted yet.
+      wrapper.style.cssText =
+        "position:fixed;left:18px;bottom:18px;z-index:9600;width:400px;max-width:calc(100vw - 36px);";
+      wrapper.appendChild(card);
+      document.body.appendChild(wrapper);
+    }
     openDialogs.set(req.id, { close: closeUI });
   }
 

@@ -368,6 +368,8 @@ func openboxRC(rt, theme string) string {
     <manageDesktops>no</manageDesktops>
   </menu>
   <applications>
+    <application class="Google-chrome" type="normal"><maximized>yes</maximized></application>
+    <application class="Chromium*" type="normal"><maximized>yes</maximized></application>
     <application class="Xfce4-terminal" type="normal"><focus>yes</focus></application>
   </applications>
 </openbox_config>
