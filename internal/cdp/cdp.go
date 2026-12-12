@@ -1,6 +1,7 @@
 package cdp
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -16,8 +17,10 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
+	"karpat.cloud/karpat-computer/internal/runtimedir"
 	"karpat.cloud/karpat-computer/internal/snap"
 	"karpat.cloud/karpat-computer/internal/ws"
 )
@@ -51,8 +54,9 @@ type Config struct {
 	Width         int
 	Height        int
 	NoPointer     bool
-	DisplayEnv    string // If non-empty (Full Desktop mode), launch visible Chrome inside Xvfb display
-	BlockTracking bool   // Block ad pixels & analytics trackers (Ghost notrack rule)
+	DisplayEnv    string   // If non-empty (Full Desktop mode), launch visible Chrome inside Xvfb display
+	ExtraEnv      []string // Extra environment for Chrome in desktop mode (D-Bus, cursor theme, ...)
+	BlockTracking bool     // Block ad pixels & analytics trackers (Ghost notrack rule)
 }
 
 type rpcReq struct {
@@ -73,17 +77,32 @@ type rpcMsg struct {
 }
 
 // Browser drives an isolated muted Chromium instance directly over CDP WebSocket.
+//
+// The browser keeps exactly one live CDP session, attached to the tab the agent is
+// working in. Switching tabs (by the agent, or by a human clicking another tab in the
+// desktop) swaps that session atomically; if the tab or the whole browser goes away,
+// the next call transparently re-attaches or relaunches Chrome with the same profile.
 type Browser struct {
 	cfg Config
 
-	cmd     *exec.Cmd
-	xvfbCmd *exec.Cmd
-	cdpPort int
-	conn    *ws.Conn
-	nextID  atomic.Int64
+	chromeBin string
+	args      []string // launch args, without the trailing start URL
+	env       []string
+	cdpPort   int
+	httpc     *http.Client
 
-	pendMu  sync.Mutex
-	pending map[int64]chan rpcMsg
+	procMu sync.Mutex
+	chrome *proc
+	xvfb   *proc
+	xvfbRT string // private runtime dir of the internal Xvfb (removed on Close)
+
+	sessMu   sync.RWMutex
+	sess     *session
+	switchMu sync.Mutex // serialises attach / revive / tab changes
+	nextID   atomic.Int64
+
+	tabMu    sync.Mutex
+	tabOrder []string // stable first-seen order of page target IDs (tab numbers)
 
 	stateMu     sync.Mutex
 	refs        map[string]snap.RefEntry
@@ -99,7 +118,145 @@ type Browser struct {
 	viewerCount  int
 	casting      bool
 
-	closed atomic.Bool
+	closed    atomic.Bool
+	closeOnce sync.Once
+	done      chan struct{}
+}
+
+var (
+	errBrowserClosed = errors.New("browser is closed")
+	errConnClosed    = errors.New("cdp connection closed")
+	errChromeExited  = errors.New("chrome exited during startup")
+)
+
+// session is one CDP WebSocket attached to a single page target (tab).
+type session struct {
+	conn     *ws.Conn
+	targetID string
+
+	mu      sync.Mutex
+	pending map[int64]chan rpcMsg
+	dead    bool
+}
+
+func newSession(conn *ws.Conn, targetID string) *session {
+	return &session{conn: conn, targetID: targetID, pending: make(map[int64]chan rpcMsg)}
+}
+
+func (s *session) register(id int64) (chan rpcMsg, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dead {
+		return nil, false
+	}
+	ch := make(chan rpcMsg, 1)
+	s.pending[id] = ch
+	return ch, true
+}
+
+func (s *session) take(id int64) chan rpcMsg {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch := s.pending[id]
+	delete(s.pending, id)
+	return ch
+}
+
+func (s *session) drop(id int64) {
+	s.mu.Lock()
+	delete(s.pending, id)
+	s.mu.Unlock()
+}
+
+// fail marks the session dead and releases every waiter with errConnClosed.
+func (s *session) fail() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dead {
+		return
+	}
+	s.dead = true
+	for id, ch := range s.pending {
+		close(ch)
+		delete(s.pending, id)
+	}
+}
+
+func (s *session) alive() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.dead
+}
+
+func (s *session) shutdown() {
+	if s == nil {
+		return
+	}
+	s.fail()
+	_ = s.conn.Close()
+}
+
+// proc is a child process whose exit is observed exactly once.
+type proc struct {
+	cmd    *exec.Cmd
+	exited chan struct{}
+}
+
+func startProc(cmd *exec.Cmd) (*proc, error) {
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return watchProc(cmd), nil
+}
+
+func watchProc(cmd *exec.Cmd) *proc {
+	p := &proc{cmd: cmd, exited: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(p.exited)
+	}()
+	return p
+}
+
+func (p *proc) alive() bool {
+	if p == nil {
+		return false
+	}
+	select {
+	case <-p.exited:
+		return false
+	default:
+		return true
+	}
+}
+
+func (p *proc) pid() int {
+	if p == nil || p.cmd.Process == nil {
+		return 0
+	}
+	return p.cmd.Process.Pid
+}
+
+// stop asks the process to exit (SIGTERM), waits up to grace, then SIGKILLs it.
+func (p *proc) stop(grace time.Duration) {
+	if !p.alive() {
+		return
+	}
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err == nil {
+		select {
+		case <-p.exited:
+			return
+		case <-time.After(grace):
+		}
+	}
+	_ = p.cmd.Process.Kill()
+	select {
+	case <-p.exited:
+	case <-time.After(3 * time.Second):
+	}
 }
 
 // Start launches an isolated, muted Chromium process and connects to its primary page over CDP.
@@ -137,20 +294,66 @@ func Start(cfg Config) (*Browser, error) {
 	// Prefer real headful Chrome inside an isolated Xvfb display (like a real desktop VM)
 	// whenever Xvfb is installed on Linux. Real headful Chrome provides authentic window metrics,
 	// WebGL, and frame pacing so human verification & interactive web apps work seamlessly.
-	var ownXvfb *exec.Cmd
+	var ownXvfb *proc
+	var ownRT string // the internal Xvfb session's private runtime dir
 	displayEnv := cfg.DisplayEnv
 	if displayEnv == "" {
 		if xvfbBin, err := exec.LookPath("Xvfb"); err == nil {
-			if disp, proc, err := startInternalXvfb(xvfbBin, cfg.Width, cfg.Height); err == nil {
+			if disp, rt, c, err := startInternalXvfb(xvfbBin, cfg.Width, cfg.Height); err == nil {
 				displayEnv = disp
-				ownXvfb = proc
+				ownXvfb = watchProc(c)
+				ownRT = rt
 			}
 		}
 	}
 
+	b := &Browser{
+		cfg:       cfg,
+		chromeBin: chromeBin,
+		args:      chromeArgs(cfg, displayEnv, port, os.Geteuid() == 0),
+		env:       privateChromeEnv(cfg, displayEnv, ownRT),
+		cdpPort:   port,
+		httpc:     &http.Client{Timeout: 3 * time.Second},
+		xvfb:      ownXvfb,
+		xvfbRT:    ownRT,
+		refs:      make(map[string]snap.RefEntry),
+		frameCond: make(chan struct{}),
+		done:      make(chan struct{}),
+	}
+
+	id, wsURL, err := b.launchAndWait()
+	if errors.Is(err, errChromeExited) && !hasArg(b.args, "--no-sandbox") {
+		// The setuid/userns sandbox is unavailable on this host. Fall back so the
+		// computer still works; running as a regular user with a sandbox avoids the banner.
+		fmt.Fprintln(os.Stderr, "karpat-computer: chrome sandbox unavailable, retrying with --no-sandbox")
+		b.args = append([]string{"--no-sandbox"}, b.args...)
+		id, wsURL, err = b.launchAndWait()
+	}
+	if err != nil {
+		b.Close()
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	b.switchMu.Lock()
+	_, err = b.attach(ctx, id, wsURL)
+	b.switchMu.Unlock()
+	if err != nil {
+		b.Close()
+		return nil, err
+	}
+	go b.foregroundLoop()
+	// Capture an initial blank frame so the viewer always has something immediately.
+	_, _ = b.CaptureFrame(ctx, 65)
+	return b, nil
+}
+
+// chromeArgs builds Chrome's command line (without the start URL).
+func chromeArgs(cfg Config, displayEnv string, port int, root bool) []string {
 	winW, winH := cfg.Width, cfg.Height
 	if cfg.DisplayEnv != "" {
-		// Leave room for the 38px bottom taskbar so desktop icons & window list stay visible.
+		// Restore size when un-maximized: leave room around the window and for the dock.
 		if winW > 24 {
 			winW -= 24
 		}
@@ -171,6 +374,9 @@ func Start(cfg Config) (*Browser, error) {
 		"--disable-dev-shm-usage",
 		"--disable-popup-blocking",
 		"--disable-sync",
+		// Never show "Restore pages? Chrome didn't shut down correctly".
+		"--disable-session-crashed-bubble",
+		"--hide-crash-restore-bubble",
 		"--metrics-recording-only",
 		"--password-store=basic",
 		"--use-mock-keychain",
@@ -178,82 +384,127 @@ func Start(cfg Config) (*Browser, error) {
 		"--remote-debugging-address=127.0.0.1",
 		fmt.Sprintf("--remote-debugging-port=%d", port),
 		"--user-data-dir=" + cfg.ProfileDir,
-		"about:blank",
 	}
-	if displayEnv == "" {
+	switch {
+	case displayEnv == "":
 		args = append([]string{"--headless=new", "--disable-gpu"}, args...)
-	} else {
-		args = append([]string{"--ozone-platform=x11", "--window-position=12,8"}, args...)
+	case cfg.DisplayEnv != "":
+		// Full desktop: a normal maximized browser window, like a real computer.
+		args = append([]string{"--ozone-platform=x11", "--window-position=12,8", "--start-maximized"}, args...)
+	default:
+		args = append([]string{"--ozone-platform=x11", "--window-position=0,0"}, args...)
 	}
-	if os.Geteuid() == 0 {
+	if root {
+		// Chrome refuses to start as root without it. The installer runs the daemon as
+		// the unprivileged "karpat" user, so this (and its warning banner) is a fallback.
 		args = append([]string{"--no-sandbox"}, args...)
 	}
+	return args
+}
 
-	cmd := exec.Command(chromeBin, args...)
-	if displayEnv != "" {
-		cmd.Env = append(os.Environ(), "DISPLAY="+displayEnv)
+// chromeEnv returns the environment for Chrome. The desktop's GTK dark theme is not
+// forwarded: websites keep their normal colour scheme.
+// privateChromeEnv is chromeEnv for Chrome on a private Xvfb (desktop mode or
+// the internal one): nothing in it points into the user's session runtime dir
+// (/run/user/<uid>), and on the internal Xvfb it carries that session's own
+// runtime dir rt. Headless Chrome (no display) still gets nil and inherits.
+func privateChromeEnv(cfg Config, displayEnv, rt string) []string {
+	env := chromeEnv(cfg, displayEnv)
+	switch {
+	case env == nil:
+		return nil
+	case rt != "":
+		return runtimedir.Isolate(env, rt)
+	default:
+		return runtimedir.Scrub(env)
 	}
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		if ownXvfb != nil && ownXvfb.Process != nil {
-			_ = ownXvfb.Process.Kill()
+}
+
+func chromeEnv(cfg Config, displayEnv string) []string {
+	if displayEnv == "" {
+		return nil // inherit
+	}
+	env := make([]string, 0, len(os.Environ())+len(cfg.ExtraEnv)+1)
+	override := map[string]bool{"DISPLAY": true, "GTK_THEME": true}
+	for _, kv := range cfg.ExtraEnv {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			override[k] = true
 		}
-		return nil, fmt.Errorf("failed to start chrome (%s): %w", chromeBin, err)
 	}
+	for _, kv := range os.Environ() {
+		if k, _, ok := strings.Cut(kv, "="); ok && override[k] {
+			continue
+		}
+		env = append(env, kv)
+	}
+	for _, kv := range cfg.ExtraEnv {
+		if strings.HasPrefix(kv, "GTK_THEME=") || strings.HasPrefix(kv, "DISPLAY=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "DISPLAY="+displayEnv)
+}
 
-	wsURL, err := waitForPageTarget(port, 15*time.Second)
+func hasArg(args []string, want string) bool {
+	for _, a := range args {
+		if a == want {
+			return true
+		}
+	}
+	return false
+}
+
+// launchAndWait starts Chrome and waits for its first page target.
+func (b *Browser) launchAndWait() (string, string, error) {
+	p, err := b.launch("about:blank")
 	if err != nil {
-		_ = cmd.Process.Kill()
-		if ownXvfb != nil && ownXvfb.Process != nil {
-			_ = ownXvfb.Process.Kill()
-		}
-		return nil, err
+		return "", "", err
 	}
+	return waitForPageTarget(b.cdpPort, 15*time.Second, p.exited)
+}
 
-	conn, err := ws.Dial(wsURL, 10*time.Second)
+// launch starts a fresh Chrome process with the configured profile and port.
+func (b *Browser) launch(startURL string) (*proc, error) {
+	if b.env != nil {
+		// Chrome on an X display: refuse an env that shares the user's runtime dir or buses.
+		if err := runtimedir.CheckEnv(b.env); err != nil {
+			return nil, fmt.Errorf("refusing to start chrome: %w", err)
+		}
+	}
+	b.procMu.Lock()
+	old := b.chrome
+	b.procMu.Unlock()
+	if old.alive() {
+		old.stop(2 * time.Second)
+	}
+	if err := markCleanExit(b.cfg.ProfileDir); err != nil {
+		fmt.Fprintf(os.Stderr, "karpat-computer: could not mark chrome profile clean: %v\n", err)
+	}
+	args := append(append([]string(nil), b.args...), startURL)
+	cmd := exec.Command(b.chromeBin, args...)
+	cmd.Env = b.env
+	// nil Stdout/Stderr = /dev/null: no pipe that Chrome's helpers could hold open.
+	p, err := startProc(cmd)
 	if err != nil {
-		_ = cmd.Process.Kill()
-		if ownXvfb != nil && ownXvfb.Process != nil {
-			_ = ownXvfb.Process.Kill()
-		}
-		return nil, fmt.Errorf("cdp ws dial: %w", err)
+		return nil, fmt.Errorf("failed to start chrome (%s): %w", b.chromeBin, err)
 	}
+	b.procMu.Lock()
+	b.chrome = p
+	b.procMu.Unlock()
+	return p, nil
+}
 
-	b := &Browser{
-		cfg:       cfg,
-		cmd:       cmd,
-		xvfbCmd:   ownXvfb,
-		cdpPort:   port,
-		conn:      conn,
-		pending:   make(map[int64]chan rpcMsg),
-		refs:      make(map[string]snap.RefEntry),
-		frameCond: make(chan struct{}),
-	}
-	go b.readLoop()
+func (b *Browser) chromeProc() *proc {
+	b.procMu.Lock()
+	defer b.procMu.Unlock()
+	return b.chrome
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	for _, domain := range []string{"Page.enable", "DOM.enable", "Runtime.enable", "Accessibility.enable", "Network.enable"} {
-		if _, err := b.Call(ctx, domain, nil); err != nil {
-			b.Close()
-			return nil, fmt.Errorf("%s failed: %w", domain, err)
-		}
-	}
-	if cfg.DisplayEnv == "" {
-		_, _ = b.Call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
-			"width":             cfg.Width,
-			"height":            cfg.Height,
-			"deviceScaleFactor": 1,
-			"mobile":            false,
-		})
-	}
-	if cfg.BlockTracking {
-		b.EnableTrackingBlock(ctx)
-	}
-	// Capture an initial blank frame so the viewer always has something immediately.
-	_, _ = b.CaptureFrame(ctx, 65)
-	return b, nil
+// LaunchCommand returns the exact argv that starts this browser (same profile, same
+// DevTools port). Starting it while Chrome runs just opens a new window in it.
+func (b *Browser) LaunchCommand() []string {
+	return append([]string{b.chromeBin}, b.args...)
 }
 
 func findChrome() string {
@@ -285,7 +536,10 @@ func pickFreePort() (int, error) {
 	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
-func waitForPageTarget(port int, timeout time.Duration) (string, error) {
+// waitForPageTarget polls the DevTools endpoint until a page target exists and returns
+// its id and WebSocket URL. It gives up early once the launched process has exited
+// and nothing answers on the port.
+func waitForPageTarget(port int, timeout time.Duration, exited <-chan struct{}) (string, string, error) {
 	deadline := time.Now().Add(timeout)
 	client := &http.Client{Timeout: 2 * time.Second}
 	listURL := fmt.Sprintf("http://127.0.0.1:%d/json/list", port)
@@ -294,33 +548,31 @@ func waitForPageTarget(port int, timeout time.Duration) (string, error) {
 		if err == nil {
 			body, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
-			var targets []struct {
-				Type                 string `json:"type"`
-				WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
-			}
+			var targets []rawTarget
 			if json.Unmarshal(body, &targets) == nil {
 				for _, t := range targets {
-					if t.Type == "page" && t.WebSocketDebuggerURL != "" {
-						return t.WebSocketDebuggerURL, nil
+					if t.isPage() {
+						return t.ID, t.WebSocketDebuggerURL, nil
 					}
 				}
+			}
+		} else if exited != nil {
+			select {
+			case <-exited:
+				return "", "", errChromeExited
+			default:
 			}
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	return "", errors.New("timed out waiting for Chromium CDP target")
+	return "", "", errors.New("timed out waiting for Chromium CDP target")
 }
 
-func (b *Browser) readLoop() {
+func (b *Browser) readLoop(s *session) {
 	for {
-		raw, err := b.conn.ReadMessage()
+		raw, err := s.conn.ReadMessage()
 		if err != nil {
-			b.pendMu.Lock()
-			for id, ch := range b.pending {
-				close(ch)
-				delete(b.pending, id)
-			}
-			b.pendMu.Unlock()
+			s.fail()
 			return
 		}
 		var msg rpcMsg
@@ -328,31 +580,163 @@ func (b *Browser) readLoop() {
 			continue
 		}
 		if msg.ID != 0 {
-			b.pendMu.Lock()
-			ch := b.pending[msg.ID]
-			delete(b.pending, msg.ID)
-			b.pendMu.Unlock()
-			if ch != nil {
+			if ch := s.take(msg.ID); ch != nil {
 				ch <- msg
 			}
 			continue
 		}
-		if msg.Method == "Page.screencastFrame" {
+		switch msg.Method {
+		case "Page.screencastFrame":
 			var ev struct {
 				Data      string `json:"data"`
 				SessionID int    `json:"sessionId"`
 			}
 			if json.Unmarshal(msg.Params, &ev) == nil && ev.Data != "" {
-				if jpegBytes, err := base64.StdEncoding.DecodeString(ev.Data); err == nil {
-					b.publishFrame(jpegBytes)
+				if b.current() == s {
+					if jpegBytes, err := base64.StdEncoding.DecodeString(ev.Data); err == nil {
+						b.publishFrame(jpegBytes)
+					}
 				}
 				go func(sid int) {
 					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 					defer cancel()
-					_, _ = b.Call(ctx, "Page.screencastFrameAck", map[string]any{"sessionId": sid})
+					_, _ = b.callOn(ctx, s, "Page.screencastFrameAck", map[string]any{"sessionId": sid})
 				}(ev.SessionID)
 			}
+		case "Inspector.detached":
+			// The tab was closed (or taken over): drop this session so the next
+			// call re-attaches to whatever tab is in front now.
+			s.shutdown()
+			return
 		}
+	}
+}
+
+func (b *Browser) current() *session {
+	b.sessMu.RLock()
+	defer b.sessMu.RUnlock()
+	return b.sess
+}
+
+// attach opens a CDP session on a page target, prepares it exactly like the first
+// one (domains, emulation, tracking block, screencast) and makes it current.
+// The caller must hold switchMu.
+func (b *Browser) attach(ctx context.Context, targetID, wsURL string) (*session, error) {
+	if b.closed.Load() {
+		return nil, errBrowserClosed
+	}
+	if cur := b.current(); cur.alive() && cur.targetID == targetID {
+		return cur, nil
+	}
+	conn, err := ws.Dial(wsURL, 10*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("cdp ws dial: %w", err)
+	}
+	s := newSession(conn, targetID)
+	go b.readLoop(s)
+	for _, domain := range []string{"Page.enable", "DOM.enable", "Runtime.enable", "Accessibility.enable", "Network.enable"} {
+		if _, err := b.callOn(ctx, s, domain, nil); err != nil {
+			s.shutdown()
+			return nil, fmt.Errorf("%s failed: %w", domain, err)
+		}
+	}
+	_, _ = b.callOn(ctx, s, "Inspector.enable", nil)
+	if b.cfg.DisplayEnv == "" {
+		_, _ = b.callOn(ctx, s, "Emulation.setDeviceMetricsOverride", map[string]any{
+			"width":             b.cfg.Width,
+			"height":            b.cfg.Height,
+			"deviceScaleFactor": 1,
+			"mobile":            false,
+		})
+	}
+	if b.cfg.BlockTracking {
+		_, _ = b.callOn(ctx, s, "Network.setBlockedURLs", map[string]any{"urls": DefaultBlockedTrackingPatterns})
+	}
+
+	b.frameMu.RLock()
+	casting := b.casting
+	b.frameMu.RUnlock()
+	if casting {
+		_, _ = b.callOn(ctx, s, "Page.startScreencast", b.screencastParams())
+	}
+
+	b.sessMu.Lock()
+	old := b.sess
+	b.sess = s
+	b.sessMu.Unlock()
+	if old != nil && old != s {
+		old.shutdown()
+	}
+	b.noteTab(targetID)
+	b.InvalidateRefs()
+	return s, nil
+}
+
+// revive returns a live session, re-attaching to the front tab or relaunching
+// Chrome (same profile and port) if it was closed or crashed.
+func (b *Browser) revive(ctx context.Context) (*session, error) {
+	b.switchMu.Lock()
+	defer b.switchMu.Unlock()
+	if b.closed.Load() {
+		return nil, errBrowserClosed
+	}
+	if s := b.current(); s.alive() {
+		return s, nil
+	}
+	return b.reviveLocked(ctx)
+}
+
+func (b *Browser) reviveLocked(_ context.Context) (*session, error) {
+	// Own deadline: a relaunch must not fail just because the caller's call was short.
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		pages, err := b.listTargets(ctx)
+		if err == nil {
+			if len(pages) == 0 {
+				t, nerr := b.newTarget(ctx)
+				if nerr != nil {
+					return nil, nerr
+				}
+				return b.attach(ctx, t.ID, t.WebSocketDebuggerURL)
+			}
+			return b.attach(ctx, pages[0].ID, pages[0].WebSocketDebuggerURL)
+		}
+		// DevTools is not answering. Give a live-but-busy Chrome a few seconds before
+		// replacing it; a dead one is relaunched right away.
+		if b.chromeProc().alive() && attempt < 10 {
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+		break
+	}
+	if b.closed.Load() {
+		return nil, errBrowserClosed
+	}
+	id, wsURL, err := b.launchAndWait()
+	if err != nil {
+		return nil, fmt.Errorf("relaunch chrome: %w", err)
+	}
+	return b.attach(ctx, id, wsURL)
+}
+
+// foregroundLoop keeps the streamed tab in sync with the tab in front while someone
+// is watching (e.g. a link opened a new tab). It does nothing while nobody watches.
+func (b *Browser) foregroundLoop() {
+	t := time.NewTicker(800 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-b.done:
+			return
+		case <-t.C:
+		}
+		if b.ViewerCount() == 0 {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		b.FollowForeground(ctx)
+		cancel()
 	}
 }
 
@@ -365,42 +749,61 @@ func (b *Browser) publishFrame(jpeg []byte) {
 	b.frameMu.Unlock()
 }
 
-// Call executes a synchronous CDP method with timeout context.
+// Call executes a synchronous CDP method on the current tab. If that tab (or Chrome)
+// went away, it first re-attaches to the tab in front, relaunching Chrome if needed.
 func (b *Browser) Call(ctx context.Context, method string, params map[string]any) (json.RawMessage, error) {
 	if b.closed.Load() {
-		return nil, errors.New("browser is closed")
+		return nil, errBrowserClosed
 	}
-	id := b.nextID.Add(1)
-	ch := make(chan rpcMsg, 1)
-	b.pendMu.Lock()
-	b.pending[id] = ch
-	b.pendMu.Unlock()
+	s := b.current()
+	if !s.alive() {
+		var err error
+		if s, err = b.revive(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return b.callOn(ctx, s, method, params)
+}
 
+func (b *Browser) callOn(ctx context.Context, s *session, method string, params map[string]any) (json.RawMessage, error) {
+	id := b.nextID.Add(1)
+	ch, ok := s.register(id)
+	if !ok {
+		return nil, errConnClosed
+	}
 	payload, err := json.Marshal(rpcReq{ID: id, Method: method, Params: params})
 	if err != nil {
+		s.drop(id)
 		return nil, err
 	}
-	if err := b.conn.WriteText(payload); err != nil {
-		b.pendMu.Lock()
-		delete(b.pending, id)
-		b.pendMu.Unlock()
+	if err := s.conn.WriteText(payload); err != nil {
+		s.drop(id)
+		s.shutdown()
 		return nil, err
 	}
 
 	select {
 	case msg, ok := <-ch:
 		if !ok {
-			return nil, errors.New("cdp connection closed")
+			return nil, errConnClosed
 		}
 		if msg.Error != nil {
 			return nil, fmt.Errorf("cdp %s error %d: %s", method, msg.Error.Code, msg.Error.Message)
 		}
 		return msg.Result, nil
 	case <-ctx.Done():
-		b.pendMu.Lock()
-		delete(b.pending, id)
-		b.pendMu.Unlock()
+		s.drop(id)
 		return nil, ctx.Err()
+	}
+}
+
+func (b *Browser) screencastParams() map[string]any {
+	return map[string]any{
+		"format":        "jpeg",
+		"quality":       68,
+		"maxWidth":      b.cfg.Width,
+		"maxHeight":     b.cfg.Height,
+		"everyNthFrame": 1,
 	}
 }
 
@@ -415,13 +818,7 @@ func (b *Browser) ViewerAttach() {
 	if needStart {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		_, _ = b.Call(ctx, "Page.startScreencast", map[string]any{
-			"format":        "jpeg",
-			"quality":       68,
-			"maxWidth":      b.cfg.Width,
-			"maxHeight":     b.cfg.Height,
-			"everyNthFrame": 1,
-		})
+		_, _ = b.Call(ctx, "Page.startScreencast", b.screencastParams())
 		_, _ = b.CaptureFrame(ctx, 68)
 	}
 }
@@ -973,31 +1370,115 @@ func (b *Browser) Viewport() (int, int) {
 
 // ChromePID returns the child Chromium PID for resource telemetry.
 func (b *Browser) ChromePID() int {
-	if b.cmd != nil && b.cmd.Process != nil {
-		return b.cmd.Process.Pid
+	if p := b.chromeProc(); p.alive() {
+		return p.pid()
 	}
 	return 0
 }
 
-// Close shuts down the CDP connection and Chromium process cleanly.
+// Close shuts Chrome down gracefully so the profile is left clean: CDP Browser.close,
+// then SIGTERM, then SIGKILL after 2s. Concurrent callers block until it is done.
 func (b *Browser) Close() {
-	if b.closed.Swap(true) {
+	b.closeOnce.Do(func() {
+		b.closed.Store(true)
+		close(b.done)
+		b.quitChrome(2 * time.Second)
+		b.sessMu.Lock()
+		s := b.sess
+		b.sess = nil
+		b.sessMu.Unlock()
+		s.shutdown()
+		b.chromeProc().stop(2 * time.Second)
+		b.xvfb.stop(time.Second)
+		_ = runtimedir.Remove(b.xvfbRT)
+		if strings.HasPrefix(filepath.Base(b.cfg.ProfileDir), "karpat-computer-profile-") {
+			_ = os.RemoveAll(b.cfg.ProfileDir)
+		} else {
+			_ = markCleanExit(b.cfg.ProfileDir)
+		}
+	})
+}
+
+// quitChrome asks Chrome to exit through the browser-level DevTools endpoint, which
+// shuts down exactly like File > Exit, and waits up to grace for it to go.
+func (b *Browser) quitChrome(grace time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	var ver struct {
+		WS string `json:"webSocketDebuggerUrl"`
+	}
+	if err := b.devtoolsJSON(ctx, http.MethodGet, "/json/version", &ver); err != nil || ver.WS == "" {
 		return
 	}
-	if b.conn != nil {
-		_ = b.conn.Close()
+	conn, err := ws.Dial(ver.WS, grace)
+	if err != nil {
+		return
 	}
-	if b.cmd != nil && b.cmd.Process != nil {
-		_ = b.cmd.Process.Kill()
-		_, _ = b.cmd.Process.Wait()
+	defer conn.Close()
+	if err := conn.WriteText([]byte(`{"id":1,"method":"Browser.close"}`)); err != nil {
+		return
 	}
-	if b.xvfbCmd != nil && b.xvfbCmd.Process != nil {
-		_ = b.xvfbCmd.Process.Kill()
-		_, _ = b.xvfbCmd.Process.Wait()
+	if p := b.chromeProc(); p.alive() {
+		select {
+		case <-p.exited:
+		case <-ctx.Done():
+		}
+		return
 	}
-	if strings.HasPrefix(filepath.Base(b.cfg.ProfileDir), "karpat-computer-profile-") {
-		_ = os.RemoveAll(b.cfg.ProfileDir)
+	// Chrome we did not start (e.g. launched from the dock): wait for the port to close.
+	for ctx.Err() == nil {
+		if _, err := b.listTargets(ctx); err != nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// markCleanExit records a normal shutdown in the profile's Preferences so Chrome never
+// offers "Restore pages?" after a crash, a SIGKILL or a power cut. Missing files are fine.
+func markCleanExit(profileDir string) error {
+	if profileDir == "" {
+		return nil
+	}
+	path := filepath.Join(profileDir, "Default", "Preferences")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var prefs map[string]any
+	if err := dec.Decode(&prefs); err != nil || prefs == nil {
+		return fmt.Errorf("parse %s: %v", path, err)
+	}
+	prof, _ := prefs["profile"].(map[string]any)
+	if prof == nil {
+		prof = map[string]any{}
+		prefs["profile"] = prof
+	}
+	if prof["exit_type"] == "Normal" && prof["exited_cleanly"] == true {
+		return nil
+	}
+	prof["exit_type"] = "Normal"
+	prof["exited_cleanly"] = true
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(prefs); err != nil {
+		return err
+	}
+	mode := os.FileMode(0o600)
+	if st, err := os.Stat(path); err == nil {
+		mode = st.Mode().Perm()
+	}
+	tmp := path + ".karpat-tmp"
+	if err := os.WriteFile(tmp, bytes.TrimRight(buf.Bytes(), "\n"), mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // ParseInt helper for CLI arguments.

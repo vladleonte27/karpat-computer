@@ -6,14 +6,27 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
+
+	"karpat.cloud/karpat-computer/internal/runtimedir"
 )
 
-func startInternalXvfb(xvfbBin string, width, height int) (string, *exec.Cmd, error) {
+// startInternalXvfb starts Xvfb on the first free display from :90. The session
+// gets its own runtime dir (returned; the caller removes it with runtimedir.Remove)
+// and never the caller's XDG_RUNTIME_DIR or session/AT-SPI bus.
+func startInternalXvfb(xvfbBin string, width, height int) (string, string, *exec.Cmd, error) {
+	rt, err := runtimedir.New("karpat-xvfb")
+	if err != nil {
+		return "", "", nil, err
+	}
+	env := runtimedir.Isolate(os.Environ(), rt)
+	if err := runtimedir.CheckEnv(env); err != nil {
+		_ = runtimedir.Remove(rt)
+		return "", "", nil, err
+	}
 	for dispNum := 90; dispNum <= 115; dispNum++ {
 		lockFile := fmt.Sprintf("/tmp/.X%d-lock", dispNum)
 		if _, err := os.Stat(lockFile); err == nil {
@@ -22,22 +35,25 @@ func startInternalXvfb(xvfbBin string, width, height int) (string, *exec.Cmd, er
 		disp := fmt.Sprintf(":%d", dispNum)
 		spec := fmt.Sprintf("%dx%dx24", width, height)
 		c := exec.Command(xvfbBin, disp, "-screen", "0", spec, "-nolisten", "tcp", "-ac")
+		c.Env = env
 		c.Stdout = io.Discard
 		c.Stderr = io.Discard
 		if err := c.Start(); err != nil {
-			return "", nil, err
+			_ = runtimedir.Remove(rt)
+			return "", "", nil, err
 		}
 		sock := fmt.Sprintf("/tmp/.X11-unix/X%d", dispNum)
 		for i := 0; i < 20; i++ {
 			if _, err := os.Stat(sock); err == nil {
-				return disp, c, nil
+				return disp, rt, c, nil
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
 		_ = c.Process.Kill()
 		_, _ = c.Process.Wait()
 	}
-	return "", nil, fmt.Errorf("no free Xvfb display available")
+	_ = runtimedir.Remove(rt)
+	return "", "", nil, fmt.Errorf("no free Xvfb display available")
 }
 
 // InspectedElement holds exact DOM/AX semantics for a human click or keystroke during "Teach a Skill".
@@ -50,14 +66,6 @@ type InspectedElement struct {
 	Value       string `json:"value"`
 	IsSensitive bool   `json:"is_sensitive"`
 	URL         string `json:"url"`
-}
-
-// TabInfo describes one open browser tab.
-type TabInfo struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	URL    string `json:"url"`
-	Active bool   `json:"active"`
 }
 
 // DefaultBlockedTrackingPatterns matches Ghost's ad-pixel blocker so test walks never pollute client ad accounts.
@@ -369,43 +377,6 @@ func (b *Browser) UploadFile(ctx context.Context, target string, paths []string)
 		ViewportW: b.cfg.Width,
 		ViewportH: b.cfg.Height,
 	}, nil
-}
-
-// ListTabs lists all open browser page targets via Chromium's local CDP HTTP endpoint.
-func (b *Browser) ListTabs(ctx context.Context) ([]TabInfo, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/json/list", b.cdpPort), nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	var raw []struct {
-		ID    string `json:"id"`
-		Type  string `json:"type"`
-		Title string `json:"title"`
-		URL   string `json:"url"`
-	}
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, err
-	}
-	curURL, _ := b.PageInfo(ctx)
-	var tabs []TabInfo
-	for _, t := range raw {
-		if t.Type != "page" {
-			continue
-		}
-		tabs = append(tabs, TabInfo{
-			ID:     t.ID,
-			Title:  t.Title,
-			URL:    t.URL,
-			Active: t.URL == curURL,
-		})
-	}
-	return tabs, nil
 }
 
 // ClickSelector attempts a fast deterministic click by CSS selector (used by Skill Recipe replay).

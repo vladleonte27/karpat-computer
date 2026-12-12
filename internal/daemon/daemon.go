@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -9,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -835,6 +837,11 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 	if s.browser == nil {
 		return CmdResponse{OK: false, Out: "error: browser backend not initialized"}
 	}
+	if s.isDesktopRunning() {
+		// On the full desktop a human (or a page) may have switched tabs: act on the
+		// tab that is actually in front.
+		s.browser.FollowForeground(ctx)
+	}
 
 	switch cmd {
 	case "open":
@@ -1111,15 +1118,53 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		if err != nil {
 			return CmdResponse{OK: false, Out: "error: " + err.Error()}
 		}
-		var lines []string
-		for i, t := range tabs {
+		lines := make([]string, 0, len(tabs)+1)
+		for _, t := range tabs {
 			mark := " "
 			if t.Active {
 				mark = "*"
 			}
-			lines = append(lines, fmt.Sprintf("%s [%d] %s — %s", mark, i+1, t.Title, t.URL))
+			title := t.Title
+			if title == "" {
+				title = "(untitled)"
+			}
+			lines = append(lines, fmt.Sprintf("%s [%d] %s — %s", mark, t.Index, title, t.URL))
+		}
+		if len(tabs) == 0 {
+			lines = append(lines, "no open tabs")
 		}
 		return CmdResponse{OK: true, Out: strings.Join(lines, "\n"), Data: map[string]any{"tabs": tabs}}
+
+	case "tab_new":
+		url := ""
+		if len(args) > 0 {
+			url = strings.TrimSpace(strings.Join(args, " "))
+		}
+		out, err := s.browser.NewTab(ctx, url)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("tab_new", out.Summary, nil, out.URL, out.Title, out.StopClass, out.StopReason)
+		return outcomeToResp(out)
+
+	case "tab_switch":
+		if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+			return CmdResponse{OK: false, Out: "error: tab_switch requires a tab number, id, or URL/title text (see `tabs`)"}
+		}
+		out, err := s.browser.SwitchTab(ctx, strings.Join(args, " "))
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("tab_switch", out.Summary, nil, out.URL, out.Title, "", "")
+		return outcomeToResp(out)
+
+	case "tab_close":
+		out, err := s.browser.CloseTab(ctx, strings.Join(args, " "))
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("tab_close", out.Summary, nil, out.URL, out.Title, "", "")
+		return outcomeToResp(out)
 
 	case "vault_fill":
 		if len(args) < 3 {
@@ -1158,17 +1203,19 @@ func outcomeToResp(out cdp.ActionOutcome) CmdResponse {
 	if out.StopClass != "" {
 		msg += fmt.Sprintf("\nSTOP [%s]: %s", out.StopClass, out.StopReason)
 	}
-	return CmdResponse{
-		OK:  true,
-		Out: msg,
-		Data: map[string]any{
-			"changed":     out.Changed,
-			"url":         out.URL,
-			"title":       out.Title,
-			"stop_class":  out.StopClass,
-			"stop_reason": out.StopReason,
-		},
+	data := map[string]any{
+		"changed":     out.Changed,
+		"url":         out.URL,
+		"title":       out.Title,
+		"stop_class":  out.StopClass,
+		"stop_reason": out.StopReason,
 	}
+	for k, v := range out.Data {
+		if _, taken := data[k]; !taken {
+			data[k] = v
+		}
+	}
+	return CmdResponse{OK: true, Out: msg, Data: data}
 }
 
 func (s *Server) runShellExec(ctx context.Context, args []string) CmdResponse {
@@ -1203,36 +1250,70 @@ func (s *Server) runShellExec(ctx context.Context, args []string) CmdResponse {
 }
 
 // handleInput handles live human mouse/keyboard/navigation events from the /view UI.
+// inputEvent is one viewer input: pointer, wheel, keyboard, paste or navigation.
+type inputEvent struct {
+	Kind       string  `json:"kind"`
+	X          float64 `json:"x"`
+	Y          float64 `json:"y"`
+	Button     string  `json:"button"`
+	ClickCount int     `json:"clickCount"`
+	DeltaX     float64 `json:"deltaX"`
+	DeltaY     float64 `json:"deltaY"`
+	Key        string  `json:"key"`
+	Text       string  `json:"text"`
+	Modifiers  int     `json:"modifiers"`
+	URL        string  `json:"url"`
+}
+
+// maxInputBatch bounds one /input request. The viewer sends one event, or an
+// ordered array of the events that queued up while its previous request was in
+// flight, so a double-click or a burst of keys costs one round trip and can
+// never arrive out of order.
+const maxInputBatch = 64
+
 func (s *Server) handleInput(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false})
 		return
 	}
-	if s.browser == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "browser unavailable"})
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256*1024))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "request too large"})
 		return
 	}
-	var ev struct {
-		Kind       string  `json:"kind"`
-		X          float64 `json:"x"`
-		Y          float64 `json:"y"`
-		Button     string  `json:"button"`
-		ClickCount int     `json:"clickCount"`
-		DeltaX     float64 `json:"deltaX"`
-		DeltaY     float64 `json:"deltaY"`
-		Key        string  `json:"key"`
-		Text       string  `json:"text"`
-		Modifiers  int     `json:"modifiers"`
-		URL        string  `json:"url"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024)).Decode(&ev); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON"})
-		return
+	var events []inputEvent
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] == '[' {
+		if err := json.Unmarshal(trimmed, &events); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON"})
+			return
+		}
+		if len(events) > maxInputBatch {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "too many events in one batch"})
+			return
+		}
+	} else {
+		var ev inputEvent
+		if err := json.Unmarshal(trimmed, &ev); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON"})
+			return
+		}
+		events = []inputEvent{ev}
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
+	status, resp := http.StatusOK, map[string]any{"ok": true}
+	for _, ev := range events {
+		if status, resp = s.applyInput(ctx, ev); status != http.StatusOK {
+			break
+		}
+	}
+	writeJSON(w, status, resp)
+}
 
+// applyInput performs one viewer input event.
+func (s *Server) applyInput(ctx context.Context, ev inputEvent) (int, map[string]any) {
+	ok := map[string]any{"ok": true}
 	// Direct seamless human intervention: mouse, scroll, and keyboard ALWAYS work immediately
 	// with zero "Take Over" button friction. TouchHuman gives a 2.5s quiet grace window so the
 	// agent yields cleanly while the human is interacting.
@@ -1246,8 +1327,7 @@ func (s *Server) handleInput(w http.ResponseWriter, r *http.Request) {
 		switch ev.Kind {
 		case "mousemove":
 			_ = s.desktop.MouseMove(ctx, ev.X, ev.Y)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
+			return http.StatusOK, ok
 		case "mousedown":
 			_ = s.desktop.MouseDown(ctx, ev.X, ev.Y, ev.Button)
 			if s.recorder.Active() {
@@ -1263,37 +1343,34 @@ func (s *Server) handleInput(w http.ResponseWriter, r *http.Request) {
 					KeyframeJPG: kf,
 				})
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
+			return http.StatusOK, ok
 		case "mouseup":
 			_ = s.desktop.MouseUp(ctx, ev.X, ev.Y, ev.Button)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
+			return http.StatusOK, ok
 		case "click":
 			_ = s.desktop.MouseClick(ctx, ev.X, ev.Y, ev.Button, ev.ClickCount)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
+			return http.StatusOK, ok
 		case "wheel":
-			_ = s.desktop.Wheel(ctx, ev.X, ev.Y, ev.DeltaY)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
+			_ = s.desktop.Wheel(ctx, ev.X, ev.Y, ev.DeltaX, ev.DeltaY)
+			return http.StatusOK, ok
 		case "type":
 			_ = s.desktop.TypeText(ctx, ev.Text)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
+			return http.StatusOK, ok
 		case "paste_text":
 			_ = s.desktop.PasteTextClipboard(ctx, ev.Text)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
+			return http.StatusOK, ok
 		case "key":
 			_ = s.desktop.PressKey(ctx, ev.Key, ev.Modifiers)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
+			return http.StatusOK, ok
 		case "refresh_frame":
 			_, _ = s.desktop.CaptureFrame(ctx, 74)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
+			return http.StatusOK, ok
 		}
+	}
+	// The desktop path above needs no browser, so the Terminal and Files keep
+	// working while Chrome is down; everything below drives Chrome over CDP.
+	if s.browser == nil {
+		return http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "browser unavailable"}
 	}
 
 	switch ev.Kind {
@@ -1446,10 +1523,9 @@ func (s *Server) handleInput(w http.ResponseWriter, r *http.Request) {
 	case "refresh_frame":
 		_, _ = s.browser.CaptureFrame(ctx, 72)
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unknown input kind"})
-		return
+		return http.StatusBadRequest, map[string]any{"ok": false, "error": "unknown input kind"}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return http.StatusOK, ok
 }
 
 func currentRSSMB() int {

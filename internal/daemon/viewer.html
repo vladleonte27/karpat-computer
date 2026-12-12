@@ -122,7 +122,7 @@
 
   /* Computer Frame (macOS / GrokBot clean floating window) */
   #frameShell {
-    position: relative; max-width: 100%; max-height: calc(100% - 48px);
+    position: relative; max-width: 100%; max-height: 100%;
     display: flex; flex-direction: column;
     background: #111; border-radius: 13px; overflow: hidden;
     border: 1px solid rgba(15,17,21,0.12);
@@ -159,7 +159,7 @@
   #wrap { position: relative; outline: none; display: flex; background: #0c0d10; cursor: default; }
   #frameShell.recording #wrap { cursor: crosshair; }
   #screen {
-    display: block; max-width: 100%; max-height: calc(100vh - 156px);
+    display: block; max-width: 100%; max-height: calc(100vh - 156px); /* refined by fitScreen() */
     width: auto; height: auto; user-select: none; -webkit-user-drag: none; background: #0c0d10;
   }
   #ptr {
@@ -198,6 +198,24 @@
   .dock-btn:hover { background: var(--subtle); }
   .dock-sep { width: 1px; height: 16px; background: var(--border); margin: 0 2px; }
   .rec-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); flex-shrink: 0; }
+  body:not(.desktop-mode) .desk-only { display: none; }
+
+  /* Desktop Mode: the computer is the app. 42px bar, no URL pill (Chrome on the
+     desktop has its own), the dock sits in the bar, the screen gets the rest. */
+  .bar-dock { display: none; flex: 1; justify-content: center; min-width: 0; }
+  body.desktop-mode header { height: 42px; padding: 0 10px; gap: 10px; }
+  body.desktop-mode .bar-center { display: none; }
+  body.desktop-mode .bar-dock { display: flex; }
+  body.desktop-mode .bar-right .btn.icon-only { width: 28px; height: 28px; }
+  body.desktop-mode .bar-right .btn.sm { height: 28px; }
+  body.desktop-mode #stage { padding: 8px 10px; gap: 0; }
+  body.desktop-mode #frameShell { border-radius: 9px; box-shadow: 0 12px 32px -14px rgba(15,17,21,0.22); }
+  .bar-dock .dock {
+    padding: 2px 3px; gap: 1px; background: var(--subtle); border-color: transparent;
+    box-shadow: none; backdrop-filter: none; max-width: 100%; overflow-x: auto; scrollbar-width: none;
+  }
+  .bar-dock .dock-btn { height: 28px; padding: 0 10px; font-size: 12px; white-space: nowrap; }
+  .bar-dock .dock-btn:hover { background: var(--surface); }
 
   /* Right Inspector Drawer (Apple Settings / Grok Settings flat light style) */
   aside {
@@ -349,6 +367,8 @@
     header { height: auto; flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
     .meta-chip { display: none; }
     .bar-center { order: 10; flex-basis: 100%; }
+    body.desktop-mode header { height: auto; padding: 6px 8px; }
+    .bar-dock { order: 10; flex-basis: 100%; justify-content: flex-start; }
     .bar-right { margin-left: auto; }
     #stage { padding: 10px; }
     aside { position: fixed; right: 0; top: 92px; bottom: 0; z-index: 40; box-shadow: -12px 0 36px rgba(15,17,21,0.14); }
@@ -381,6 +401,8 @@
       </form>
     </div>
   </div>
+
+  <div class="bar-dock" id="dockSlot"></div>
 
   <div class="bar-right">
     <button class="btn icon-only" id="pauseBtn" title="Pause agent (you can always click/type directly anytime)" aria-label="Pause agent">
@@ -432,27 +454,27 @@
       </div>
     </div>
 
-    <div class="dock">
+    <div class="dock" id="dock">
       <button class="dock-btn" id="teachBtn"><span class="rec-dot"></span> Teach a skill</button>
-      <span class="dock-sep"></span>
-      <button class="dock-btn" id="launchChromeBtn" title="Open new Chrome window">
+      <span class="dock-sep desk-only"></span>
+      <button class="dock-btn desk-only" id="launchChromeBtn" title="Chrome">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M8 5.8h5.5M6.1 9.1L3.4 4.4M9.9 9.1l-2.7 4.7" stroke="currentColor" stroke-width="1.2"/></svg>
         <span>Chrome</span>
       </button>
-      <button class="dock-btn" id="launchTermBtn" title="Open Linux Terminal">
+      <button class="dock-btn desk-only" id="launchTermBtn" title="Terminal (opens in the workspace)">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M5 6.5L7 8l-2 1.5M8.5 9.5h2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span>Terminal</span>
       </button>
-      <button class="dock-btn" id="launchFilesBtn" title="Open File Manager">
+      <button class="dock-btn desk-only" id="launchFilesBtn" title="Files (the workspace)">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v5.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7Z" stroke="currentColor" stroke-width="1.4"/></svg>
         <span>Files</span>
       </button>
       <span class="dock-sep"></span>
-      <button class="dock-btn" id="pasteImgBtn" title="Paste or pick an image (Ctrl+V works anywhere)">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.4"/><circle cx="5.5" cy="6.5" r="1" fill="currentColor"/><path d="M3.5 11.5l3-3 2 2 2.5-2.5 2.5 3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span>Paste image</span>
+      <button class="dock-btn" id="pasteImgBtn" title="Paste your clipboard (text or image) into the computer. Ctrl+V on the screen works too.">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="3.5" y="3" width="9" height="11" rx="1.6" stroke="currentColor" stroke-width="1.4"/><path d="M6 3V2.4c0-.5.4-.9.9-.9h2.2c.5 0 .9.4.9.9V3" stroke="currentColor" stroke-width="1.3"/><path d="M6 7.5h4M6 10h3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+        <span>Paste</span>
       </button>
-      <button class="dock-btn" id="snapBtn" title="Save screenshot to Files">
+      <button class="dock-btn" id="snapBtn" title="Save a screenshot to Files">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h1.3l.9-1.2h3.6l.9 1.2H12a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-6Z" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8.5" r="2.2" stroke="currentColor" stroke-width="1.4"/></svg>
         <span>Capture</span>
       </button>
@@ -670,7 +692,9 @@ function connectStream() {
 connectStream();
 
 function updateModeUI() {
+  const wasRecording = frameShell.classList.contains('recording');
   frameShell.classList.toggle('recording', teaching);
+  if (wasRecording !== teaching) requestAnimationFrame(fitScreen);
   frameShell.classList.toggle('interactive', false);
   if (teaching) {
     $('teachBtn').innerHTML = '<span class="rec-dot"></span> Stop &amp; save';
@@ -688,9 +712,47 @@ function updateModeUI() {
   }
 }
 
+// --- Layout: Desktop Mode, drawer preference, screen fit ---
+// The drawer remembers its state per mode. Desktop Mode starts with it collapsed
+// so the computer gets the whole window; Browser Mode starts with it open.
+let desktopMode = null;
+function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } }
+function applyDrawerPref() {
+  if (window.innerWidth <= 860 || desktopMode === null) return;
+  const pref = store('kc.drawer.' + (desktopMode ? 'desktop' : 'browser'));
+  drawer.classList.toggle('collapsed', pref ? pref === 'closed' : desktopMode);
+}
+function applyMode(isDesk) {
+  if (desktopMode === isDesk) return;
+  desktopMode = isDesk;
+  document.body.classList.toggle('desktop-mode', isDesk);
+  const dock = $('dock');
+  if (isDesk) $('dockSlot').appendChild(dock);
+  else $('stage').insertBefore(dock, $('hiddenImgPicker'));
+  store('kc.mode', isDesk ? 'desktop' : 'browser');
+  applyDrawerPref();
+  fitScreen();
+}
+// Size the stream to the largest box that fits the stage (banners, the teach
+// strip and the dock all take their share), keeping the computer's aspect.
+function fitScreen() {
+  const st = $('stage'), cs = getComputedStyle(st);
+  let w = st.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 2;
+  let h = st.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 2;
+  const dock = $('dock');
+  if (dock.parentElement === st) h -= dock.offsetHeight + (parseFloat(cs.rowGap) || 0);
+  if (frameShell.classList.contains('recording')) h -= $('teachStrip').offsetHeight;
+  screenImg.style.maxWidth = Math.max(80, Math.floor(w)) + 'px';
+  screenImg.style.maxHeight = Math.max(60, Math.floor(h)) + 'px';
+}
+if (window.ResizeObserver) new ResizeObserver(() => fitScreen()).observe($('stage'));
+window.addEventListener('resize', fitScreen);
+applyMode(store('kc.mode') === 'desktop');
+
 $('drawerBtn').onclick = () => {
-  if (window.innerWidth <= 860) drawer.classList.toggle('mobile-open');
-  else drawer.classList.toggle('collapsed');
+  if (window.innerWidth <= 860) { drawer.classList.toggle('mobile-open'); return; }
+  const collapsed = drawer.classList.toggle('collapsed');
+  store('kc.drawer.' + (desktopMode ? 'desktop' : 'browser'), collapsed ? 'closed' : 'open');
 };
 
 document.querySelectorAll('.tab').forEach(btn => {
@@ -749,7 +811,9 @@ async function pollState() {
     if (!d.ok) return;
     if (d.vw && d.vh) { vw = d.vw; vh = d.vh; }
     if (d.url && document.activeElement !== urlInput) urlInput.value = d.url;
-    const modeName = (d.desktop && d.desktop.running) ? 'Desktop' : 'Browser';
+    const isDesk = !!(d.desktop && d.desktop.running);
+    applyMode(isDesk);
+    const modeName = isDesk ? 'Desktop' : 'Browser';
     metaChip.textContent = `${modeName} · ${d.rss_mb || 0} MB`;
     humanHeld = !!d.held;
     teaching = !!(d.recording && d.recording.active);
@@ -800,18 +864,16 @@ $('snapBtn').onclick = async () => {
   toast('Screenshot saved to Files');
   pollState();
 };
-$('launchChromeBtn').onclick = async () => {
-  const r = await api('/desktop/launch', 'POST', { command: 'google-chrome --no-sandbox --user-data-dir=/var/lib/karpat-computer/profile --new-window about:newtab' });
-  toast(r.ok ? 'Opened Chrome window' : (r.error || 'Desktop mode required'));
-};
-$('launchTermBtn').onclick = async () => {
-  const r = await api('/desktop/launch', 'POST', { command: 'xfce4-terminal || xterm' });
-  toast(r.ok ? 'Opened Terminal' : (r.error || 'Desktop mode required'));
-};
-$('launchFilesBtn').onclick = async () => {
-  const r = await api('/desktop/launch', 'POST', { command: 'thunar /root/.karpat-computer/workspace || pcmanfm' });
-  toast(r.ok ? 'Opened File Manager' : (r.error || 'Desktop mode required'));
-};
+// Dock launchers: the daemon maps these names to the real apps (the agent's own
+// Chrome, a terminal and the file manager, both opened in the workspace).
+async function launchApp(name, label) {
+  const r = await api('/desktop/launch', 'POST', { command: name });
+  if (r.ok) { toast('Opening ' + label); wrap.focus(); }
+  else toast(r.error || 'Needs desktop mode');
+}
+$('launchChromeBtn').onclick = () => launchApp('chrome', 'Chrome');
+$('launchTermBtn').onclick = () => launchApp('terminal', 'Terminal');
+$('launchFilesBtn').onclick = () => launchApp('files', 'Files');
 
 // --- Image & Text Clipboard Paste + Drag & Drop ---
 function fileToPayload(file) {
@@ -863,7 +925,29 @@ $('steerImgPicker').onchange = e => {
   if (e.target.files && e.target.files[0]) stageImageForSteer(e.target.files[0]);
   e.target.value = '';
 };
-$('pasteImgBtn').onclick = () => $('hiddenImgPicker').click();
+$('pasteImgBtn').onclick = async () => {
+  // The async clipboard API needs https (or localhost) and the user's permission.
+  try {
+    if (navigator.clipboard && navigator.clipboard.read) {
+      for (const item of await navigator.clipboard.read()) {
+        const imgType = item.types.find(t => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          const ext = (imgType.split('/')[1] || 'png').replace('jpeg', 'jpg');
+          await sendImageToBrowser(new File([blob], 'pasted-image.' + ext, { type: imgType }));
+          wrap.focus();
+          return;
+        }
+      }
+    }
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      const text = await navigator.clipboard.readText();
+      if (text) { sendInput({ kind: 'paste_text', text }); toast('Pasted text'); wrap.focus(); return; }
+    }
+  } catch {}
+  // No clipboard access here: pick an image instead (Ctrl+V on the screen pastes text too).
+  $('hiddenImgPicker').click();
+};
 $('hiddenImgPicker').onchange = e => {
   if (e.target.files && e.target.files[0]) sendImageToBrowser(e.target.files[0]);
   e.target.value = '';
@@ -898,7 +982,7 @@ window.addEventListener('paste', async e => {
     const text = dt.getData('text/plain');
     if (text) {
       e.preventDefault();
-      await api('/input', 'POST', { kind: 'paste_text', text });
+      sendInput({ kind: 'paste_text', text });
       toast('Pasted text');
     }
   }
@@ -939,58 +1023,110 @@ $('steerForm').onsubmit = async e => {
   pollState();
 };
 
-// Always-live direct pointer & keyboard pass-through (zero Take Over button required!)
-// Forwards real throttled mousemove + real mousedown + real mouseup for natural human interaction.
+// Always-live direct pointer & keyboard pass-through (no Take Over needed).
+// Every event goes through one ordered queue: one request in flight at a time,
+// and whatever queued up meanwhile leaves as a single batch. Pointer moves keep
+// only the latest position, wheel deltas add up and typed characters join, so a
+// slow link costs smoothness, never order (a click can't land before its move,
+// a double-click stays a double-click).
+const inputQ = [];
+let inputBusy = false;
+function sendInput(ev) {
+  const last = inputQ[inputQ.length - 1];
+  if (last && last.kind === ev.kind) {
+    if (ev.kind === 'mousemove') { inputQ[inputQ.length - 1] = ev; return; }
+    if (ev.kind === 'wheel') {
+      last.deltaX += ev.deltaX; last.deltaY += ev.deltaY; last.x = ev.x; last.y = ev.y;
+      return;
+    }
+    if (ev.kind === 'type' && last.text.length + ev.text.length <= 64) { last.text += ev.text; return; }
+  }
+  inputQ.push(ev);
+  pumpInput();
+}
+async function pumpInput() {
+  if (inputBusy) return;
+  inputBusy = true;
+  try {
+    while (inputQ.length) {
+      const batch = inputQ.splice(0, 64);
+      try {
+        await fetch('/input', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(batch.length === 1 ? batch[0] : batch),
+        });
+      } catch {}
+    }
+  } finally {
+    inputBusy = false;
+  }
+}
+
 function toViewportXY(e) {
   const r = screenImg.getBoundingClientRect();
   return {
-    x: Math.max(0, Math.min(vw, (e.clientX - r.left) * (vw / r.width))),
-    y: Math.max(0, Math.min(vh, (e.clientY - r.top) * (vh / r.height))),
+    x: Math.max(0, Math.min(vw - 1, (e.clientX - r.left) * (vw / r.width))),
+    y: Math.max(0, Math.min(vh - 1, (e.clientY - r.top) * (vh / r.height))),
   };
 }
-let lastMoveTs = 0, mouseDownActive = false;
-screenImg.addEventListener('mousemove', e => {
+const buttonName = b => b === 2 ? 'right' : (b === 1 ? 'middle' : 'left');
+let lastMoveTs = 0, mouseDownActive = false, downButton = 'left', lastPt = { x: 0, y: 0 };
+// Moves are tracked on the window while a button is held, so drags that leave
+// the picture (window edges, scrollbars) still finish where the pointer went.
+window.addEventListener('mousemove', e => {
+  if (!mouseDownActive && e.target !== screenImg) return;
   const now = performance.now();
-  if (now - lastMoveTs < 45) return;
+  if (now - lastMoveTs < 16) return;
   lastMoveTs = now;
-  const pt = toViewportXY(e);
-  api('/input', 'POST', { kind: 'mousemove', x: pt.x, y: pt.y });
+  const pt = lastPt = toViewportXY(e);
+  sendInput({ kind: 'mousemove', x: pt.x, y: pt.y });
 });
 screenImg.addEventListener('mousedown', e => {
   e.preventDefault();
   wrap.focus();
   mouseDownActive = true;
-  const pt = toViewportXY(e);
-  const btn = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
-  api('/input', 'POST', { kind: 'mousedown', x: pt.x, y: pt.y, button: btn, clickCount: e.detail || 1 });
+  downButton = buttonName(e.button);
+  const pt = lastPt = toViewportXY(e);
+  sendInput({ kind: 'mousedown', x: pt.x, y: pt.y, button: downButton, clickCount: e.detail || 1 });
 });
 window.addEventListener('mouseup', e => {
   if (!mouseDownActive) return;
   mouseDownActive = false;
   const pt = toViewportXY(e);
-  const btn = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
-  api('/input', 'POST', { kind: 'mouseup', x: pt.x, y: pt.y, button: btn, clickCount: e.detail || 1 });
+  sendInput({ kind: 'mouseup', x: pt.x, y: pt.y, button: buttonName(e.button), clickCount: e.detail || 1 });
   setTimeout(pollState, 250);
+});
+window.addEventListener('blur', () => {
+  // Focus left the viewer mid-drag: release the button instead of leaving it stuck down.
+  if (!mouseDownActive) return;
+  mouseDownActive = false;
+  sendInput({ kind: 'mouseup', x: lastPt.x, y: lastPt.y, button: downButton, clickCount: 1 });
 });
 screenImg.addEventListener('contextmenu', e => e.preventDefault());
 screenImg.addEventListener('wheel', e => {
   e.preventDefault();
   const pt = toViewportXY(e);
-  api('/input', 'POST', { kind: 'wheel', x: pt.x, y: pt.y, deltaX: e.deltaX, deltaY: e.deltaY });
+  // Normalise to pixels: deltaMode 1 = lines (Firefox mice), 2 = pages.
+  const unit = e.deltaMode === 1 ? 40 : (e.deltaMode === 2 ? vh * 0.9 : 1);
+  sendInput({ kind: 'wheel', x: pt.x, y: pt.y, deltaX: e.deltaX * unit, deltaY: e.deltaY * unit });
 }, { passive: false });
 wrap.addEventListener('keydown', e => {
-  if (['Shift','Control','Alt','Meta'].includes(e.key)) return;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') return;
+  if (e.isComposing || e.key === 'Dead' || e.key === 'Process' || e.key === 'Unidentified') return;
+  if (['Shift','Control','Alt','Meta','AltGraph','CapsLock'].includes(e.key)) return;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'v') return; // the paste event handles it
   e.preventDefault();
   let mods = 0;
   if (e.altKey) mods |= 1;
   if (e.ctrlKey) mods |= 2;
   if (e.metaKey) mods |= 4;
   if (e.shiftKey) mods |= 8;
-  if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    api('/input', 'POST', { kind: 'type', text: e.key });
+  // AltGr (Ctrl+Alt on Windows layouts) produces a character: type it, don't chord it.
+  const altGr = e.getModifierState && e.getModifierState('AltGraph');
+  if ([...e.key].length === 1 && (altGr || (!e.ctrlKey && !e.metaKey && !e.altKey))) {
+    sendInput({ kind: 'type', text: e.key });
   } else {
-    api('/input', 'POST', { kind: 'key', key: e.key, modifiers: mods });
+    sendInput({ kind: 'key', key: e.key, modifiers: mods });
   }
 });
 

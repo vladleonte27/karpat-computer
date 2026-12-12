@@ -1,11 +1,12 @@
+// Package desktop runs the agent's full Linux desktop: an Xvfb screen with a
+// private D-Bus session, the Openbox window manager, a floating tint2 dock,
+// x11vnc, an on-demand ffmpeg x11grab stream and xdotool/xclip input.
 package desktop
 
 import (
-	"bufio"
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -13,18 +14,26 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"karpat.cloud/karpat-computer/internal/runtimedir"
 	"karpat.cloud/karpat-computer/internal/ws"
 )
 
-// Config configures the Full Linux Desktop runtime (Xvfb + WM/Panel + x11vnc + ffmpeg x11grab + xdotool).
+// Config configures the full Linux desktop runtime.
 type Config struct {
 	Enabled bool
-	Display string // e.g. ":90"
+	Display string // e.g. ":90" (the next free display is used if it is taken)
 	Width   int    // e.g. 1440
 	Height  int    // e.g. 900
 	VNCPort int    // e.g. 5900 (localhost only)
+
+	// Workspace is the folder Terminal and Files open in (default: $HOME/workspace).
+	Workspace string
+	// Home receives first-run defaults (terminal theme, default browser) when they
+	// are missing (default: the current user's home).
+	Home string
 }
 
 // Status reports the live state of the full desktop stack.
@@ -36,20 +45,34 @@ type Status struct {
 	Height    int    `json:"height,omitempty"`
 	VNCPort   int    `json:"vnc_port,omitempty"`
 	WM        string `json:"wm,omitempty"`
+	Panel     string `json:"panel,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
 	Available bool   `json:"available"`
 	Note      string `json:"note,omitempty"`
 }
 
-// Manager supervises an isolated full Linux desktop (Xvfb + xfwm4/openbox + tint2/panel + x11vnc),
-// streams adaptive on-demand full-desktop MJPEG frames (0% idle CPU), dispatches genuine OS-level
-// X11 mouse/keyboard/clipboard input (xdotool + xclip), and proxies /vnc WebSocket traffic.
+// BrowserOpener brings the agent's browser to the front; a non-empty url is
+// opened in a new tab.
+type BrowserOpener func(ctx context.Context, url string) error
+
+// Manager supervises the desktop session, streams it and injects input.
 type Manager struct {
 	mu      sync.Mutex
 	cfg     Config
 	running bool
 	wmName  string
+	panel   string
 	note    string
-	procs   []*exec.Cmd
+	rt      string   // runtime dir: generated configs, launchers, wallpaper, D-Bus socket
+	env     []string // session variables added on top of os.Environ (see Env)
+	procs   []*proc  // session processes in start order (Xvfb first)
+
+	browserArgv []string
+	opener      BrowserOpener
+
+	// privHome: the caller has a live login session, so the desktop keeps its XDG
+	// config and data dirs inside rt instead of the caller's real home (privhome.go).
+	privHome bool
 
 	frameMu      sync.RWMutex
 	latestJPEG   []byte
@@ -57,10 +80,17 @@ type Manager struct {
 	frameCond    chan struct{}
 	viewerCount  int
 	grabCancel   context.CancelFunc
+	grabCtx      context.Context // identifies the running grab loop
+	grabVariant  int             // index into grabVariants that this ffmpeg accepts
+	shotMu       sync.Mutex      // one one-shot capture at a time
 
-	inputMu sync.Mutex
+	inputMu sync.Mutex // serialises every input action (pipe and exec)
+	xdo     *xdoPipe
+	wheel   wheelAccumulator // vertical
+	hwheel  wheelAccumulator // horizontal (shift+wheel, trackpads)
 }
 
+// New returns a stopped desktop manager.
 func New(cfg Config) *Manager {
 	if cfg.Display == "" {
 		cfg.Display = ":90"
@@ -74,27 +104,23 @@ func New(cfg Config) *Manager {
 	if cfg.VNCPort <= 0 {
 		cfg.VNCPort = 5900
 	}
-	return &Manager{
-		cfg:       cfg,
-		frameCond: make(chan struct{}),
+	if cfg.Home == "" {
+		cfg.Home, _ = os.UserHomeDir()
 	}
+	if cfg.Workspace == "" && cfg.Home != "" {
+		cfg.Workspace = filepath.Join(cfg.Home, "workspace")
+	}
+	return &Manager{cfg: cfg, frameCond: make(chan struct{})}
 }
 
+// HasDesktopBinaries reports whether the minimum desktop stack is installed.
 func HasDesktopBinaries() bool {
 	_, errX := exec.LookPath("Xvfb")
 	_, errT := exec.LookPath("xdotool")
 	return errX == nil && errT == nil
 }
 
-func (m *Manager) baseEnv() []string {
-	return append(os.Environ(),
-		"DISPLAY="+m.cfg.Display,
-		"XDG_CURRENT_DESKTOP=XFCE",
-		"NO_AT_BRIDGE=1",
-	)
-}
-
-// Start launches Xvfb + sleek dark desktop backdrop + lightweight window manager + taskbar + x11vnc.
+// Start launches Xvfb, D-Bus, the wallpaper, Openbox, the dock and x11vnc.
 func (m *Manager) Start() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -111,118 +137,96 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("Xvfb not found: %w", err)
 	}
 
-	// Pick a free display if the configured one already has a lock file
-	disp := m.cfg.Display
-	if lockNum := strings.TrimPrefix(disp, ":"); lockNum != "" {
-		if _, err := os.Stat("/tmp/.X" + lockNum + "-lock"); err == nil {
-			for n := 91; n <= 115; n++ {
-				if _, err := os.Stat(fmt.Sprintf("/tmp/.X%d-lock", n)); os.IsNotExist(err) {
-					disp = fmt.Sprintf(":%d", n)
-					break
-				}
-			}
-		}
+	rt, err := runtimeDir()
+	if err != nil {
+		return err
 	}
-	m.cfg.Display = disp
+	m.rt = rt
+	m.privHome = callerHasSession()
+	if m.cfg.Workspace != "" {
+		_ = os.MkdirAll(m.cfg.Workspace, 0o755)
+	}
 
-	screenSpec := fmt.Sprintf("%dx%dx24", m.cfg.Width, m.cfg.Height)
-	xvfb := exec.Command(xvfbPath, disp, "-screen", "0", screenSpec, "-nolisten", "tcp", "-ac")
-	xvfb.Stdout = io.Discard
-	xvfb.Stderr = io.Discard
-	if err := xvfb.Start(); err != nil {
+	disp := pickDisplay(m.cfg.Display)
+	m.cfg.Display = disp
+	m.env = m.sessionEnv(disp, "")
+	xvfb, err := spawn(m.baseEnvLocked(), xvfbPath, disp,
+		"-screen", "0", fmt.Sprintf("%dx%dx24", m.cfg.Width, m.cfg.Height),
+		"-dpi", "96", "-nolisten", "tcp", "-ac")
+	if err != nil {
+		m.stopLocked() // removes the runtime dir
 		return fmt.Errorf("start Xvfb: %w", err)
 	}
 	m.procs = append(m.procs, xvfb)
+	if err := waitForPath(x11Socket(disp), 6*time.Second, xvfb.exited); err != nil {
+		m.stopLocked()
+		return fmt.Errorf("Xvfb %s did not come up: %w", disp, err)
+	}
 
-	// Wait for X11 socket
-	sock := "/tmp/.X11-unix/X" + strings.TrimPrefix(disp, ":")
-	for i := 0; i < 30; i++ {
-		if _, err := os.Stat(sock); err == nil {
+	if bus, addr := startDBus(rt, m.baseEnvLocked()); bus != nil {
+		m.procs = append(m.procs, bus)
+		m.env = m.sessionEnv(disp, addr)
+	}
+	env := m.baseEnvLocked()
+
+	if err := writeSessionFiles(rt, m.cfg, m.browserArgv); err != nil {
+		fmt.Fprintf(os.Stderr, "karpat-computer: desktop: %v\n", err)
+	}
+	if err := m.writeDesktopDefaults(rt); err != nil {
+		fmt.Fprintf(os.Stderr, "karpat-computer: desktop: %v\n", err)
+	}
+
+	setWallpaper(env, filepath.Join(rt, wallpaperName(m.cfg.Width, m.cfg.Height)))
+
+	for _, wm := range []struct {
+		bin, name string
+		args      []string
+	}{
+		{"openbox", "openbox", []string{"--sm-disable", "--config-file", filepath.Join(rt, "openbox", "rc.xml")}},
+		{"xfwm4", "xfwm4", []string{"--compositor=off", "--sm-client-disable"}},
+		{"fluxbox", "fluxbox", nil},
+	} {
+		p, err := exec.LookPath(wm.bin)
+		if err != nil {
+			continue
+		}
+		if wp, err := spawn(env, p, wm.args...); err == nil {
+			m.wmName = wm.name
+			m.procs = append(m.procs, wp)
+			time.Sleep(300 * time.Millisecond) // let it manage the root window before the dock maps
 			break
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
 
-	env := m.baseEnv()
-
-	// Set a clean dark slate studio wallpaper (never ugly X11 grey mesh!)
-	if p, err := exec.LookPath("xsetroot"); err == nil {
-		c := exec.Command(p, "-solid", "#14161b")
-		c.Env = env
-		_ = c.Run()
-	}
-
-	// Start clean window manager (openbox or xfwm4 — zero first-run popups!)
-	for _, cand := range []struct {
-		bin  string
-		args []string
-		name string
-	}{
-		{"openbox", nil, "openbox"},
-		{"xfwm4", []string{"--compositor=off"}, "xfwm4"},
-		{"fluxbox", nil, "fluxbox"},
-	} {
-		if p, err := exec.LookPath(cand.bin); err == nil {
-			wm := exec.Command(p, cand.args...)
-			wm.Env = env
-			wm.Stdout = io.Discard
-			wm.Stderr = io.Discard
-			if err := wm.Start(); err == nil {
-				m.wmName = cand.name
-				m.procs = append(m.procs, wm)
-				time.Sleep(350 * time.Millisecond)
-				break
-			}
+	if p, err := exec.LookPath("tint2"); err == nil {
+		if pp, err := spawn(env, p, "-c", filepath.Join(rt, "tint2rc")); err == nil {
+			m.panel = "tint2"
+			m.procs = append(m.procs, pp)
+		}
+	} else if p, err := exec.LookPath("xfce4-panel"); err == nil {
+		if pp, err := spawn(env, p, "--disable-wm-check"); err == nil {
+			m.panel = "xfce4-panel"
+			m.procs = append(m.procs, pp)
 		}
 	}
 
-	// Start sleek bottom taskbar (tint2 with clean config, or xfce4-panel)
-	if tint2Path, err := exec.LookPath("tint2"); err == nil {
-		cfgPath := writeSleekTint2Config()
-		panel := exec.Command(tint2Path, "-c", cfgPath)
-		panel.Env = env
-		panel.Stdout = io.Discard
-		panel.Stderr = io.Discard
-		if err := panel.Start(); err == nil {
-			m.procs = append(m.procs, panel)
-		}
-	} else if panelPath, err := exec.LookPath("xfce4-panel"); err == nil {
-		panel := exec.Command(panelPath)
-		panel.Env = env
-		panel.Stdout = io.Discard
-		panel.Stderr = io.Discard
-		if err := panel.Start(); err == nil {
-			m.procs = append(m.procs, panel)
-		}
-	}
-
-	// Optional x11vnc on localhost for /vnc WebSocket bridge
-	if x11vncPath, err := exec.LookPath("x11vnc"); err == nil {
-		vnc := exec.Command(
-			x11vncPath,
-			"-display", disp,
-			"-localhost",
-			"-rfbport", fmt.Sprintf("%d", m.cfg.VNCPort),
-			"-forever",
-			"-shared",
-			"-nopw",
-			"-noxdamage",
-			"-quiet",
-		)
-		vnc.Env = env
-		vnc.Stdout = io.Discard
-		vnc.Stderr = io.Discard
-		if err := vnc.Start(); err == nil {
+	if p, err := exec.LookPath("x11vnc"); err == nil {
+		vnc, err := spawn(env, p, "-display", disp, "-localhost",
+			"-rfbport", fmt.Sprint(m.cfg.VNCPort),
+			"-forever", "-shared", "-nopw", "-noxdamage", "-quiet")
+		if err == nil {
 			m.procs = append(m.procs, vnc)
 		}
 	}
 
+	m.xdo = newXdoPipe(env)
 	m.running = true
 	m.note = fmt.Sprintf("full desktop live on %s (%dx%d, %s)", disp, m.cfg.Width, m.cfg.Height, m.wmName)
 
-	// Capture an initial desktop frame immediately so /frame.jpg is never empty
+	go m.warmInput()
+	// Prime /frame.jpg so the first viewer never sees an empty screen.
 	go func() {
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(600 * time.Millisecond)
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		_, _ = m.CaptureFrame(ctx, 78)
@@ -230,62 +234,164 @@ func (m *Manager) Start() error {
 	return nil
 }
 
-func writeSleekTint2Config() string {
-	dir := "/tmp/karpat-desktop"
-	_ = os.MkdirAll(dir, 0o700)
-	p := filepath.Join(dir, "tint2rc")
-	cfg := `# Minimal Karpat Linux Desktop Bottom Bar
-rounded = 0
-border_width = 0
-background_color = #0f1116 94
-border_color = #262933 100
+// runtimeDir creates the session's own private directory for generated session
+// files, the D-Bus socket and xdg/ (the session's XDG_RUNTIME_DIR). It is new on
+// every Start, mode 0700, never under /run/user, and removed on Stop.
+func runtimeDir() (string, error) {
+	dir, err := runtimedir.New("karpat-desktop")
+	if err != nil {
+		return "", fmt.Errorf("desktop runtime dir: %w", err)
+	}
+	xdg := filepath.Join(dir, "xdg")
+	if err := os.Mkdir(xdg, 0o700); err != nil {
+		_ = runtimedir.Remove(dir)
+		return "", fmt.Errorf("desktop runtime dir: %w", err)
+	}
+	if err := runtimedir.Check(xdg); err != nil {
+		_ = runtimedir.Remove(dir)
+		return "", err
+	}
+	return dir, nil
+}
 
-rounded = 6
-border_width = 0
-background_color = #232734 100
+func x11Socket(disp string) string {
+	n := strings.TrimPrefix(disp, ":")
+	if i := strings.IndexByte(n, '.'); i >= 0 {
+		n = n[:i]
+	}
+	return "/tmp/.X11-unix/X" + n
+}
 
-rounded = 6
-border_width = 0
-background_color = #1a1d26 100
+// pickDisplay keeps the wanted display when it is free, else the next free one.
+func pickDisplay(want string) string {
+	taken := func(n string) bool {
+		if _, err := os.Stat("/tmp/.X" + n + "-lock"); err == nil {
+			return true
+		}
+		_, err := os.Stat("/tmp/.X11-unix/X" + n)
+		return err == nil
+	}
+	if n := strings.TrimPrefix(want, ":"); n != "" && !taken(n) {
+		return want
+	}
+	for n := 91; n <= 130; n++ {
+		if !taken(fmt.Sprint(n)) {
+			return fmt.Sprintf(":%d", n)
+		}
+	}
+	return want
+}
 
-panel_items = LTSC
-panel_size = 100% 38
-panel_margin = 0 0
-panel_padding = 8 4 8
-panel_background_id = 1
-panel_position = bottom center horizontal
-panel_layer = top
-panel_monitor = all
-strut_policy = follow_size
+func waitForPath(path string, timeout time.Duration, exited <-chan struct{}) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return nil
+		}
+		select {
+		case <-exited:
+			return errors.New("process exited")
+		default:
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for %s", path)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
 
-launcher_padding = 6 2 8
-launcher_icon_size = 22
-launcher_item_app = /usr/share/applications/google-chrome.desktop
-launcher_item_app = /usr/share/applications/xfce4-terminal.desktop
-launcher_item_app = /usr/share/applications/thunar.desktop
+// startDBus runs a private session bus so GTK apps (xfce4-terminal, Thunar) and
+// Chrome get a working D-Bus without touching any other session.
+func startDBus(rt string, env []string) (*proc, string) {
+	bin, err := exec.LookPath("dbus-daemon")
+	if err != nil {
+		return nil, ""
+	}
+	sock := filepath.Join(rt, "bus")
+	_ = os.Remove(sock)
+	addr := "unix:path=" + sock
+	p, err := spawn(env, bin, "--session", "--nofork", "--nopidfile", "--address="+addr)
+	if err != nil {
+		return nil, ""
+	}
+	if err := waitForPath(sock, 3*time.Second, p.exited); err != nil {
+		p.stop(time.Second)
+		return nil, ""
+	}
+	return p, addr
+}
 
-taskbar_mode = single_desktop
-taskbar_padding = 6 2 6
-task_maximum_size = 220 30
-task_padding = 8 4 6
-task_font = Sans 9.5
-task_font_color = #b4bac8 100
-task_active_font_color = #ffffff 100
-task_background_id = 3
-task_active_background_id = 2
-task_icon = 1
-task_text = 1
-task_centered = 0
-mouse_left = toggle_iconify
-mouse_middle = close
+// sessionEnv lists the variables every desktop process gets on top of os.Environ.
+func (m *Manager) sessionEnv(disp, busAddr string) []string {
+	env := []string{
+		"DISPLAY=" + disp,
+		"XDG_SESSION_TYPE=x11",
+		"GDK_BACKEND=x11",
+		"QT_QPA_PLATFORM=xcb",
+		"XCURSOR_THEME=Adwaita",
+		"XCURSOR_SIZE=24",
+		"NO_AT_BRIDGE=1",
+		"BROWSER=" + filepath.Join(m.rt, "bin", "karpat-chrome"),
+	}
+	if m.cfg.Workspace != "" {
+		env = append(env, "KC_WORKSPACE="+m.cfg.Workspace)
+	}
+	env = append(env, m.privateHomeEnv()...)
+	// Always the session's own runtime dir and buses, never the caller's: with an
+	// inherited /run/user/<uid> the private bus started an AT-SPI bus in the user's
+	// real session (ROOT-FIXES.md, 2026-12-12).
+	return append(env, runtimedir.Env(filepath.Join(m.rt, "xdg"), busAddr)...)
+}
 
-time1_format = %a %b %d  %H:%M
-time1_font = Sans 9.5
-clock_font_color = #d8dce6 100
-clock_padding = 10 0
-`
-	_ = os.WriteFile(p, []byte(cfg), 0o600)
-	return p
+// strippedEnv are inherited variables that would leak desktop apps into another
+// session (a developer's Wayland screen, their session bus or session manager).
+var strippedEnv = []string{
+	"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS", "SESSION_MANAGER",
+	"XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "GTK_THEME",
+	"XDG_RUNTIME_DIR", "AT_SPI_BUS_ADDRESS",
+}
+
+// mergeEnv returns base without the stripped keys and the keys set in extra, then extra.
+func mergeEnv(base, extra []string, strip []string) []string {
+	drop := map[string]bool{}
+	for _, k := range strip {
+		drop[k] = true
+	}
+	for _, kv := range extra {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			drop[kv[:i]] = true
+		}
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		if i := strings.IndexByte(kv, '='); i > 0 && drop[kv[:i]] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, extra...)
+}
+
+func (m *Manager) baseEnvLocked() []string {
+	extra := append(append([]string(nil), m.env...), "GTK_THEME=Adwaita:dark")
+	return mergeEnv(runtimedir.Scrub(os.Environ()), extra, strippedEnv)
+}
+
+func (m *Manager) baseEnv() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.baseEnvLocked()
+}
+
+// Env returns the session variables (DISPLAY, D-Bus, cursor theme, BROWSER, ...)
+// that the browser should share with the desktop. Empty until Start succeeds.
+func (m *Manager) Env() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.running {
+		return nil
+	}
+	return append([]string(nil), m.env...)
 }
 
 func (m *Manager) Status() Status {
@@ -299,6 +405,8 @@ func (m *Manager) Status() Status {
 		Height:    m.cfg.Height,
 		VNCPort:   m.cfg.VNCPort,
 		WM:        m.wmName,
+		Panel:     m.panel,
+		Workspace: m.cfg.Workspace,
 		Available: HasDesktopBinaries(),
 		Note:      m.note,
 	}
@@ -319,362 +427,133 @@ func (m *Manager) DisplayEnv() string {
 	return m.cfg.Display
 }
 
-// --- Full-Desktop Live Streaming (ffmpeg x11grab -> MJPEG, 0% CPU when no viewers connected!) ---
-
-func (m *Manager) ViewerAttach() {
-	m.frameMu.Lock()
-	m.viewerCount++
-	needStart := m.grabCancel == nil
-	var ctx context.Context
-	if needStart {
-		ctx, m.grabCancel = context.WithCancel(context.Background())
-	}
-	m.frameMu.Unlock()
-
-	if needStart {
-		go m.runGrabLoop(ctx)
-	}
+func (m *Manager) isRunning() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.running
 }
 
-func (m *Manager) ViewerDetach() {
-	m.frameMu.Lock()
-	if m.viewerCount > 0 {
-		m.viewerCount--
-	}
-	var cancel context.CancelFunc
-	if m.viewerCount == 0 && m.grabCancel != nil {
-		cancel = m.grabCancel
-		m.grabCancel = nil
-	}
-	m.frameMu.Unlock()
-	if cancel != nil {
-		cancel()
+// SetBrowserCommand records how the agent's browser is launched (same binary,
+// profile and DevTools port), so the dock, the root menu and $BROWSER open that
+// browser instead of a second, unattached one.
+func (m *Manager) SetBrowserCommand(argv []string) {
+	m.mu.Lock()
+	m.browserArgv = append([]string(nil), argv...)
+	rt := m.rt
+	m.mu.Unlock()
+	if rt != "" {
+		if err := writeBrowserWrapper(rt, argv); err != nil {
+			fmt.Fprintf(os.Stderr, "karpat-computer: desktop: %v\n", err)
+		}
 	}
 }
 
-func (m *Manager) ViewerCount() int {
-	m.frameMu.RLock()
-	defer m.frameMu.RUnlock()
-	return m.viewerCount
+// SetBrowserOpener installs the hook LaunchApp("chrome") uses to raise the
+// agent's browser window (and open a URL in a new tab).
+func (m *Manager) SetBrowserOpener(fn BrowserOpener) {
+	m.mu.Lock()
+	m.opener = fn
+	m.mu.Unlock()
 }
 
-func (m *Manager) LatestFrame() ([]byte, uint64, <-chan struct{}) {
-	m.frameMu.RLock()
-	defer m.frameMu.RUnlock()
-	return m.latestJPEG, m.frameVersion, m.frameCond
+// launchPlan is what LaunchApp will run for a command line.
+type launchPlan struct {
+	browser bool     // raise the agent's browser (url optional)
+	url     string   // for browser plans
+	argv    []string // otherwise: program and arguments
 }
 
-func (m *Manager) publishFrame(jpeg []byte) {
-	m.frameMu.Lock()
-	m.latestJPEG = jpeg
-	m.frameVersion++
-	close(m.frameCond)
-	m.frameCond = make(chan struct{})
-	m.frameMu.Unlock()
-}
+var (
+	browserAliases  = map[string]bool{"chrome": true, "browser": true, "web": true, "google-chrome": true, "google-chrome-stable": true, "chromium": true, "chromium-browser": true}
+	terminalAliases = map[string]bool{"terminal": true, "term": true, "shell": true, "xfce4-terminal": true, "x-terminal-emulator": true}
+	filesAliases    = map[string]bool{"files": true, "file-manager": true, "filemanager": true, "thunar": true}
+)
 
-func (m *Manager) runGrabLoop(ctx context.Context) {
-	ffmpegBin, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		// Fallback to polling CaptureFrame if ffmpeg isn't installed
-		ticker := time.NewTicker(350 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-				_, _ = m.CaptureFrame(cctx, 72)
-				cancel()
+// planLaunch maps the dock names (chrome, terminal, files) to the session
+// launchers; anything else runs through /bin/sh.
+func planLaunch(rt, cmdLine string) launchPlan {
+	fields := strings.Fields(cmdLine)
+	if len(fields) == 0 {
+		return launchPlan{}
+	}
+	name := strings.ToLower(fields[0])
+	plain := !shellish(fields)
+	switch {
+	case browserAliases[name] && plain:
+		url := ""
+		for _, f := range fields[1:] {
+			if !strings.HasPrefix(f, "-") {
+				url = f
+				break
 			}
 		}
+		return launchPlan{browser: true, url: url}
+	case terminalAliases[name] && len(fields) == 1:
+		return launchPlan{argv: []string{filepath.Join(rt, "bin", "karpat-terminal")}}
+	case filesAliases[name] && plain && !strings.ContainsAny(cmdLine, `'"\`):
+		return launchPlan{argv: append([]string{filepath.Join(rt, "bin", "karpat-files")}, fields[1:]...)}
 	}
+	return launchPlan{argv: []string{"/bin/sh", "-c", cmdLine}}
+}
 
-	for ctx.Err() == nil {
-		st := m.Status()
-		if !st.Running {
-			return
+// shellish reports whether a command line needs a shell (operators, expansions).
+func shellish(fields []string) bool {
+	for _, f := range fields {
+		switch f {
+		case "|", "||", "&", "&&", ";", ">", ">>", "<", "2>&1":
+			return true
 		}
-		cmd := exec.CommandContext(ctx, ffmpegBin,
-			"-loglevel", "error",
-			"-f", "x11grab",
-			"-draw_mouse", "1",
-			"-framerate", "14",
-			"-video_size", fmt.Sprintf("%dx%d", st.Width, st.Height),
-			"-i", st.Display,
-			"-f", "image2pipe",
-			"-vcodec", "mjpeg",
-			"-q:v", "6",
-			"-",
-		)
-		cmd.Env = m.baseEnv()
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			time.Sleep(500 * time.Millisecond)
-			continue
-		}
-		if err := cmd.Start(); err != nil {
-			time.Sleep(500 * time.Millisecond)
-			continue
-		}
-		readMJPEGStream(stdout, m.publishFrame)
-		_ = cmd.Wait()
-		if ctx.Err() == nil {
-			time.Sleep(300 * time.Millisecond)
+		if strings.ContainsAny(f, "`$") || strings.HasSuffix(f, ";") {
+			return true
 		}
 	}
+	return false
 }
 
-// readMJPEGStream splits concatenated JPEG frames (SOI 0xFF 0xD8 .. EOI 0xFF 0xD9) from ffmpeg image2pipe.
-func readMJPEGStream(r io.Reader, onFrame func([]byte)) {
-	br := bufio.NewReaderSize(r, 256*1024)
-	var buf bytes.Buffer
-	inFrame := false
-	prev := byte(0)
-
-	chunk := make([]byte, 32*1024)
-	for {
-		n, err := br.Read(chunk)
-		for i := 0; i < n; i++ {
-			b := chunk[i]
-			if !inFrame {
-				if prev == 0xFF && b == 0xD8 {
-					buf.Reset()
-					buf.WriteByte(0xFF)
-					buf.WriteByte(0xD8)
-					inFrame = true
-				}
-			} else {
-				buf.WriteByte(b)
-				if prev == 0xFF && b == 0xD9 {
-					frame := make([]byte, buf.Len())
-					copy(frame, buf.Bytes())
-					onFrame(frame)
-					inFrame = false
-					buf.Reset()
-				} else if buf.Len() > 8*1024*1024 {
-					inFrame = false
-					buf.Reset()
-				}
-			}
-			prev = b
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// CaptureFrame captures one crisp JPEG of the entire X11 desktop.
-func (m *Manager) CaptureFrame(ctx context.Context, quality int) ([]byte, error) {
-	st := m.Status()
-	if !st.Running {
-		return nil, fmt.Errorf("desktop not running")
-	}
-	if ffmpegBin, err := exec.LookPath("ffmpeg"); err == nil {
-		q := 5
-		if quality > 0 && quality < 60 {
-			q = 9
-		}
-		cmd := exec.CommandContext(ctx, ffmpegBin,
-			"-loglevel", "error",
-			"-f", "x11grab",
-			"-draw_mouse", "1",
-			"-video_size", fmt.Sprintf("%dx%d", st.Width, st.Height),
-			"-i", st.Display,
-			"-vframes", "1",
-			"-f", "image2pipe",
-			"-vcodec", "mjpeg",
-			"-q:v", fmt.Sprintf("%d", q),
-			"-",
-		)
-		cmd.Env = m.baseEnv()
-		out, err := cmd.Output()
-		if err == nil && len(out) > 100 {
-			m.publishFrame(out)
-			return out, nil
-		}
-	}
-	return nil, fmt.Errorf("failed to capture desktop frame (ffmpeg required)")
-}
-
-// --- Genuine OS-Level X11 Input (works across Chrome tabs, Terminal, Files, and ANY Linux app!) ---
-
-func (m *Manager) runXdo(ctx context.Context, args ...string) error {
-	m.inputMu.Lock()
-	defer m.inputMu.Unlock()
-	if !m.Status().Running {
-		return fmt.Errorf("desktop not running")
-	}
-	c := exec.CommandContext(ctx, "xdotool", args...)
-	c.Env = m.baseEnv()
-	return c.Run()
-}
-
-func xdoButton(btn string) string {
-	switch strings.ToLower(btn) {
-	case "right":
-		return "3"
-	case "middle":
-		return "2"
-	default:
-		return "1"
-	}
-}
-
-func (m *Manager) MouseMove(ctx context.Context, x, y float64) error {
-	return m.runXdo(ctx, "mousemove", fmt.Sprintf("%d", int(x)), fmt.Sprintf("%d", int(y)))
-}
-
-func (m *Manager) MouseDown(ctx context.Context, x, y float64, button string) error {
-	return m.runXdo(ctx, "mousemove", fmt.Sprintf("%d", int(x)), fmt.Sprintf("%d", int(y)), "mousedown", xdoButton(button))
-}
-
-func (m *Manager) MouseUp(ctx context.Context, x, y float64, button string) error {
-	return m.runXdo(ctx, "mousemove", fmt.Sprintf("%d", int(x)), fmt.Sprintf("%d", int(y)), "mouseup", xdoButton(button))
-}
-
-func (m *Manager) MouseClick(ctx context.Context, x, y float64, button string, count int) error {
-	if count <= 0 {
-		count = 1
-	}
-	return m.runXdo(ctx, "mousemove", fmt.Sprintf("%d", int(x)), fmt.Sprintf("%d", int(y)), "click", "--repeat", fmt.Sprintf("%d", count), xdoButton(button))
-}
-
-func (m *Manager) Wheel(ctx context.Context, x, y, deltaY float64) error {
-	btn := "5" // scroll down
-	if deltaY < 0 {
-		btn = "4" // scroll up
-	}
-	steps := int(abs(deltaY) / 40)
-	if steps < 1 {
-		steps = 1
-	}
-	if steps > 8 {
-		steps = 8
-	}
-	return m.runXdo(ctx, "mousemove", fmt.Sprintf("%d", int(x)), fmt.Sprintf("%d", int(y)), "click", "--repeat", fmt.Sprintf("%d", steps), btn)
-}
-
-func (m *Manager) TypeText(ctx context.Context, text string) error {
-	if text == "" {
-		return nil
-	}
-	return m.runXdo(ctx, "type", "--clearmodifiers", "--delay", "4", "--", text)
-}
-
-func (m *Manager) PressKey(ctx context.Context, key string, modifiers int) error {
-	sym := mapBrowserKeyToX11(key)
-	var parts []string
-	if modifiers&2 != 0 {
-		parts = append(parts, "ctrl")
-	}
-	if modifiers&1 != 0 {
-		parts = append(parts, "alt")
-	}
-	if modifiers&8 != 0 {
-		parts = append(parts, "shift")
-	}
-	if modifiers&4 != 0 {
-		parts = append(parts, "super")
-	}
-	parts = append(parts, sym)
-	return m.runXdo(ctx, "key", "--clearmodifiers", strings.Join(parts, "+"))
-}
-
-// PasteTextClipboard writes text into the X11 clipboard (xclip) and dispatches Ctrl+V natively!
-func (m *Manager) PasteTextClipboard(ctx context.Context, text string) error {
-	if _, err := exec.LookPath("xclip"); err == nil {
-		c := exec.CommandContext(ctx, "xclip", "-selection", "clipboard", "-i")
-		c.Env = m.baseEnv()
-		c.Stdin = strings.NewReader(text)
-		if err := c.Run(); err == nil {
-			return m.runXdo(ctx, "key", "--clearmodifiers", "ctrl+v")
-		}
-	}
-	return m.TypeText(ctx, text)
-}
-
-// PasteImageClipboard puts an image on the real X11 clipboard and triggers Ctrl+V inside the focused app/tab!
-func (m *Manager) PasteImageClipboard(ctx context.Context, mime string, data []byte) error {
-	if _, err := exec.LookPath("xclip"); err != nil {
-		return fmt.Errorf("xclip not installed")
-	}
-	if mime == "" {
-		mime = "image/png"
-	}
-	// xclip forks to serve X11 clipboard selection requests; start it cleanly so it serves Ctrl+V
-	c := exec.Command("xclip", "-selection", "clipboard", "-t", mime, "-i")
-	c.Env = m.baseEnv()
-	c.Stdin = bytes.NewReader(data)
-	c.Stdout = io.Discard
-	c.Stderr = io.Discard
-	if err := c.Run(); err != nil {
-		return err
-	}
-	time.Sleep(80 * time.Millisecond)
-	return m.runXdo(ctx, "key", "--clearmodifiers", "ctrl+v")
-}
-
-func mapBrowserKeyToX11(k string) string {
-	switch k {
-	case "Enter":
-		return "Return"
-	case "Backspace":
-		return "BackSpace"
-	case "Escape":
-		return "Escape"
-	case "Tab":
-		return "Tab"
-	case "Delete":
-		return "Delete"
-	case "ArrowUp":
-		return "Up"
-	case "ArrowDown":
-		return "Down"
-	case "ArrowLeft":
-		return "Left"
-	case "ArrowRight":
-		return "Right"
-	case "Home":
-		return "Home"
-	case "End":
-		return "End"
-	case "PageUp":
-		return "Page_Up"
-	case "PageDown":
-		return "Page_Down"
-	case " ":
-		return "space"
-	}
-	return k
-}
-
-func abs(v float64) float64 {
-	if v < 0 {
-		return -v
-	}
-	return v
-}
-
-// LaunchApp opens any Linux GUI app (xfce4-terminal, thunar, google-chrome, code, etc.) on the desktop.
+// LaunchApp opens an app on the desktop. "chrome", "terminal" and "files" open
+// the agent's browser, a terminal in the workspace and the file manager in the
+// workspace; any other command line runs through /bin/sh in the workspace.
 func (m *Manager) LaunchApp(cmdLine string) error {
-	if !m.Status().Running {
+	m.mu.Lock()
+	running, rt, opener := m.running, m.rt, m.opener
+	m.mu.Unlock()
+	if !running {
 		return fmt.Errorf("desktop mode is not running (start daemon with --mode desktop)")
 	}
 	cmdLine = strings.TrimSpace(cmdLine)
 	if cmdLine == "" {
 		return fmt.Errorf("app command required")
 	}
-	c := exec.Command("/bin/sh", "-c", cmdLine)
-	c.Env = m.baseEnv()
-	c.Stdout = io.Discard
-	c.Stderr = io.Discard
-	return c.Start()
+	plan := planLaunch(rt, cmdLine)
+	if plan.browser {
+		if opener != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			return opener(ctx, plan.url)
+		}
+		plan.argv = []string{filepath.Join(rt, "bin", "karpat-chrome")}
+		if plan.url != "" {
+			plan.argv = append(plan.argv, plan.url)
+		}
+	}
+	return m.spawnApp(plan.argv)
 }
 
-// HandleWebsockify bridges an authenticated browser WebSocket directly to localhost x11vnc TCP port.
+// spawnApp starts a desktop app detached from the daemon's lifetime and reaps it.
+func (m *Manager) spawnApp(argv []string) error {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = m.baseEnv()
+	if ws := m.Status().Workspace; ws != "" && isDir(ws) {
+		cmd.Dir = ws
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// HandleWebsockify bridges an authenticated browser WebSocket to the localhost x11vnc port.
 func (m *Manager) HandleWebsockify(w http.ResponseWriter, r *http.Request) {
 	st := m.Status()
 	if !st.Running {
@@ -729,6 +608,8 @@ func (m *Manager) HandleWebsockify(w http.ResponseWriter, r *http.Request) {
 	<-done
 }
 
+// Stop ends the stream, the input pipe and every session process (Xvfb last).
+// Stop the browser first: Chrome that loses its X server mid-run reports a crash.
 func (m *Manager) Stop() {
 	m.frameMu.Lock()
 	if m.grabCancel != nil {
@@ -743,13 +624,98 @@ func (m *Manager) Stop() {
 }
 
 func (m *Manager) stopLocked() {
-	for i := len(m.procs) - 1; i >= 0; i-- {
-		p := m.procs[i]
-		if p != nil && p.Process != nil {
-			_ = p.Process.Kill()
-			_, _ = p.Process.Wait()
-		}
+	defer m.removeRuntimeLocked() // after every session process is gone
+	if m.xdo != nil {
+		m.xdo.close()
+		m.xdo = nil
 	}
+	procs := m.procs
 	m.procs = nil
 	m.running = false
+	if len(procs) == 0 {
+		return
+	}
+	// Everything above the X server stops in parallel, then the X server.
+	var wg sync.WaitGroup
+	for _, p := range procs[1:] {
+		wg.Add(1)
+		go func(p *proc) {
+			defer wg.Done()
+			p.stop(1500 * time.Millisecond)
+		}(p)
+	}
+	wg.Wait()
+	procs[0].stop(time.Second)
+}
+
+// removeRuntimeLocked deletes the session's private runtime dir.
+func (m *Manager) removeRuntimeLocked() {
+	if m.rt == "" {
+		return
+	}
+	if err := runtimedir.Remove(m.rt); err != nil {
+		fmt.Fprintf(os.Stderr, "karpat-computer: desktop: %v\n", err)
+	}
+	m.rt = ""
+}
+
+// proc is a supervised child process.
+type proc struct {
+	cmd    *exec.Cmd
+	exited chan struct{}
+}
+
+// spawn starts a session process with stdio on /dev/null (a pipe would make Wait
+// hang on grandchildren that inherit it).
+func spawn(env []string, bin string, args ...string) (*proc, error) {
+	// Refuse a child that would share the user's runtime dir or buses (nil env inherits them).
+	if err := runtimedir.CheckEnv(env); err != nil {
+		return nil, fmt.Errorf("refusing to start %s: %w", filepath.Base(bin), err)
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Env = env
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	p := &proc{cmd: cmd, exited: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(p.exited)
+	}()
+	return p, nil
+}
+
+func (p *proc) alive() bool {
+	if p == nil {
+		return false
+	}
+	select {
+	case <-p.exited:
+		return false
+	default:
+		return true
+	}
+}
+
+// stop sends SIGTERM, waits up to grace, then kills.
+func (p *proc) stop(grace time.Duration) {
+	if !p.alive() {
+		return
+	}
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-p.exited:
+		return
+	case <-time.After(grace):
+	}
+	_ = p.cmd.Process.Kill()
+	select {
+	case <-p.exited:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func isDir(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
 }

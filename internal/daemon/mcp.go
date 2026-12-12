@@ -178,8 +178,39 @@ func MCPTools() []map[string]any {
 		},
 		{
 			"name":        "computer_tabs",
-			"description": "List open browser tabs with titles and URLs.",
+			"description": "List open browser tabs (number, title, URL); * marks the tab you are driving.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"name":        "computer_tab_new",
+			"description": "Open a new browser tab (optionally at a URL), bring it to the front and drive it.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"url": map[string]any{"type": "string", "description": "URL to open (blank tab if omitted)"},
+				},
+			},
+		},
+		{
+			"name":        "computer_tab_switch",
+			"description": "Bring another tab to the front and drive it. Accepts the tab number from computer_tabs, its id, 'last', or text from its URL/title.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"tab"},
+				"properties": map[string]any{
+					"tab": map[string]any{"type": "string", "description": "Tab number (1 = first), id, 'last', or URL/title text"},
+				},
+			},
+		},
+		{
+			"name":        "computer_tab_close",
+			"description": "Close a tab (the current one if omitted). Closing the current tab moves you to its neighbour.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tab": map[string]any{"type": "string", "description": "Tab number, id, or URL/title text (default: current tab)"},
+				},
+			},
 		},
 		{
 			"name":        "computer_click_xy",
@@ -351,12 +382,12 @@ func MCPTools() []map[string]any {
 		},
 		{
 			"name":        "desktop_launch",
-			"description": "Launch a Linux GUI application inside the isolated Xvfb desktop (requires --mode desktop).",
+			"description": "Open an app on the full Linux desktop (requires desktop mode). 'chrome' (optionally with a URL) raises the browser you drive, 'terminal' opens a shell in the workspace, 'files' opens the file manager there; any other command line runs in the workspace.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"command"},
 				"properties": map[string]any{
-					"command": map[string]any{"type": "string"},
+					"command": map[string]any{"type": "string", "description": "chrome [url] | terminal | files [path] | any command line"},
 				},
 			},
 		},
@@ -525,6 +556,18 @@ func mapMCPToolToCmd(name string, args map[string]any) (CmdRequest, bool) {
 		return CmdRequest{Cmd: "forward"}, true
 	case "computer_tabs":
 		return CmdRequest{Cmd: "tabs"}, true
+	case "computer_tab_new":
+		if u := str("url"); u != "" {
+			return CmdRequest{Cmd: "tab_new", Args: []string{u}}, true
+		}
+		return CmdRequest{Cmd: "tab_new"}, true
+	case "computer_tab_switch":
+		return CmdRequest{Cmd: "tab_switch", Args: []string{str("tab")}}, true
+	case "computer_tab_close":
+		if t := str("tab"); t != "" {
+			return CmdRequest{Cmd: "tab_close", Args: []string{t}}, true
+		}
+		return CmdRequest{Cmd: "tab_close"}, true
 	case "computer_click_xy":
 		return CmdRequest{Cmd: "click_xy", Args: []string{str("x"), str("y"), str("button")}}, true
 	case "computer_drag":

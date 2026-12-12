@@ -63,6 +63,10 @@ CLI client (Ghost 5-verb loop — uses KC_URL and KC_TOKEN env vars):
   kc wait <text>              Wait until text appears (no blind sleeps)
   kc shot                     Capture JPEG screenshot fallback
   kc back | reload            History back / reload
+  kc tabs                     List open tabs (* = the tab the agent drives)
+  kc tab_new [url]            Open a new tab and drive it
+  kc tab_switch <n|id|text>   Drive another tab (number, id, or URL/title text)
+  kc tab_close [n|id|text]    Close a tab (default: the current one)
   kc get <url|title>          Current page URL or title
   kc status                   Show URL, human hold state, and daemon RAM
   kc takeover | handback      Pause/resume agent so human can click/type live
@@ -111,23 +115,34 @@ func runServe(args []string) {
 	if resolvedProfileDir == "" && resolvedDataDir != "" {
 		resolvedProfileDir = filepath.Join(resolvedDataDir, "profiles", *profileName)
 	}
+	// One workspace for the agent's files, the Library, Terminal and Files.
+	resolvedWorkspace := strings.TrimSpace(*workspaceDir)
+	if resolvedWorkspace == "" && resolvedDataDir != "" {
+		resolvedWorkspace = filepath.Join(resolvedDataDir, "workspace")
+	}
+	if resolvedWorkspace != "" {
+		if abs, err := filepath.Abs(resolvedWorkspace); err == nil {
+			resolvedWorkspace = abs
+		}
+		_ = os.MkdirAll(resolvedWorkspace, 0o755)
+	}
 
 	var deskMgr *desktop.Manager
 	displayEnv := ""
 	wantDesktop := strings.EqualFold(*mode, "desktop") || (strings.EqualFold(*mode, "auto") && desktop.HasDesktopBinaries())
 	if wantDesktop {
 		deskMgr = desktop.New(desktop.Config{
-			Enabled: true,
-			Display: *display,
-			Width:   *width,
-			Height:  *height,
-			VNCPort: *vncPort,
+			Enabled:   true,
+			Display:   *display,
+			Width:     *width,
+			Height:    *height,
+			VNCPort:   *vncPort,
+			Workspace: resolvedWorkspace,
 		})
 		if err := deskMgr.Start(); err != nil {
 			fmt.Fprintf(os.Stderr, "karpat-computer: warning: desktop mode unavailable (%v), falling back to lightweight browser mode\n", err)
 		} else {
 			displayEnv = deskMgr.DisplayEnv()
-			defer deskMgr.Stop()
 		}
 	} else {
 		deskMgr = desktop.New(desktop.Config{Enabled: false})
@@ -140,13 +155,26 @@ func runServe(args []string) {
 		Height:        *height,
 		NoPointer:     *noPointer,
 		DisplayEnv:    displayEnv,
+		ExtraEnv:      deskMgr.Env(),
 		BlockTracking: !*allowTracking,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "karpat-computer: failed to start browser: %v\n", err)
+		deskMgr.Stop()
 		os.Exit(1)
 	}
-	defer browser.Close()
+	if displayEnv != "" {
+		// The dock, the desktop menu and $BROWSER open this same browser (one
+		// profile, one DevTools port), so every window stays agent-controllable.
+		deskMgr.SetBrowserCommand(browser.LaunchCommand())
+		deskMgr.SetBrowserOpener(func(ctx context.Context, url string) error {
+			if url == "" {
+				return browser.EnsureWindow(ctx)
+			}
+			_, err := browser.NewTab(ctx, url)
+			return err
+		})
+	}
 
 	srv, err := daemon.New(daemon.Config{
 		ListenAddr:   *listen,
@@ -156,15 +184,16 @@ func runServe(args []string) {
 		SessionName:  *sessionName,
 		ProfileName:  *profileName,
 		DataDir:      resolvedDataDir,
-		WorkspaceDir: *workspaceDir,
+		WorkspaceDir: resolvedWorkspace,
 		Browser:      browser,
 		Desktop:      deskMgr,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "karpat-computer: daemon init failed: %v\n", err)
+		browser.Close()
+		deskMgr.Stop()
 		os.Exit(1)
 	}
-	defer srv.Close()
 
 	if *tokenFile != "" && resolvedToken == "" {
 		if err := os.WriteFile(*tokenFile, []byte(srv.Token()+"\n"), 0o600); err != nil {
@@ -178,19 +207,22 @@ func runServe(args []string) {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	// Shutdown order matters: HTTP first, then the daemon, then Chrome (closed
+	// cleanly while its X server still exists, so the next start shows no
+	// "Restore pages?" bubble), then the desktop session.
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		<-sigCh
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(ctx)
+	}()
+	shutdown := func() {
 		srv.Close()
 		browser.Close()
-		if deskMgr != nil {
-			deskMgr.Stop()
-		}
-	}()
+		deskMgr.Stop()
+	}
 
 	fmt.Fprintf(os.Stderr, "karpat-computer v2 listening on http://%s (mode=%s, profile=%s, chrome pid=%d, allow_exec=%v)\n",
 		*listen, *mode, *profileName, browser.ChromePID(), *allowExec)
@@ -198,8 +230,10 @@ func runServe(args []string) {
 
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintf(os.Stderr, "karpat-computer: server error: %v\n", err)
+		shutdown()
 		os.Exit(1)
 	}
+	shutdown()
 }
 
 // runMCPBridge bridges stdin/stdout JSON-RPC 2.0 MCP messages directly to the daemon's /mcp endpoint.
