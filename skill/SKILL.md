@@ -17,7 +17,10 @@ Drive a real full Linux desktop (multi-tab Chrome, Terminal, Files, plus optiona
    - Whenever you know multiple steps (e.g. `open` + `wait`, or `fill` multiple fields + `click` submit, or open tabs + launch app), use `computer_do` with `steps: [...]` and `observe: true` to execute all steps on the VPS in milliseconds and return fresh refs in a single round-trip.
 3. **Inline snapshots on single actions (`snapshot: true`):**
    - Pass `snapshot: true` to `computer_open`, `computer_click`, `computer_fill`, or `computer_press` so you receive updated element refs immediately without an extra turn.
-4. **Tabs & Native Linux Apps:**
+4. **Inline Conversation Vault & Dialogues (`computer_vault_request`, `computer_ask_dialog`):**
+   - When you hit a login/API-key wall and `computer_vault_list` doesn't have the credential yet, call `computer_vault_request(domain, label, kind, reason)` — it pops a zero-knowledge encrypted Vault dialog directly inside the user's OpenCode conversation, saves directly to the VPS AES-256 Vault, and returns only the redacted `item_id` so you can immediately call `computer_vault_fill`.
+   - Call `computer_ask_dialog(title, description, fields, actions)` anytime you want to present a structured form, choice picker, or confirmation dialog directly inside the conversation.
+5. **Tabs & Native Linux Apps:**
    - `computer_tabs`, `computer_tab_new`, `computer_tab_switch`, `computer_tab_close` for multi-tab Chrome.
    - `desktop_windows` to inspect open Linux windows; `desktop_launch` (`terminal`, `files`, `chrome [url]`, or any shell command) to launch apps in the workspace.
    - Check `skill_list` before repeating common workflows; replay with `skill_run`.

@@ -641,6 +641,22 @@
   </aside>
 </main>
 
+<!-- Live Agent Dialog & Zero-Knowledge Vault Modal -->
+<div id="agentDlgModal" class="modal-bg">
+  <div class="modal">
+    <div class="row-top">
+      <span id="agentDlgBadge" class="quiet-badge ok">Karpat VPS Vault · AES-256</span>
+      <button class="icon-btn" id="agentDlgX" aria-label="Cancel">×</button>
+    </div>
+    <h3 id="agentDlgTitle">Agent request</h3>
+    <div id="agentDlgDesc" class="row-sub"></div>
+    <form id="agentDlgForm" style="display:flex;flex-direction:column;gap:10px;">
+      <div id="agentDlgFields" style="display:flex;flex-direction:column;gap:9px;"></div>
+      <div id="agentDlgActions" class="row-top" style="justify-content:flex-end;gap:8px;margin-top:4px;flex-wrap:wrap;"></div>
+    </form>
+  </div>
+</div>
+
 <!-- Connect Harness Modal -->
 <div id="connectModal" class="modal-bg">
   <div class="modal">
@@ -900,6 +916,7 @@ async function pollState() {
     updateModeUI();
     renderActions(d.actions);
     updateApprovalUI(d.pending_approvals);
+    updateAgentDialogUI(d.pending_dialogs);
     if (d.stop_class && d.stop_class !== 'approval_required') {
       stopBanner.innerHTML = `<span><strong>Your turn (${esc(d.stop_class)}):</strong> ${esc(d.stop_reason)} — Click directly on the screen to complete it.</span>`;
       stopBanner.classList.add('show');
@@ -1456,6 +1473,84 @@ $('vaultForm').onsubmit = async e => {
   toast('Saved to encrypted vault');
 };
 window.delVault = async id => { await api('/vault/' + encodeURIComponent(id), 'DELETE'); loadVault(); };
+
+let activeAgentDlg = null;
+function updateAgentDialogUI(list) {
+  const first = (list && list.length) ? list[0] : null;
+  if (!first) {
+    if (activeAgentDlg) {
+      activeAgentDlg = null;
+      $('agentDlgModal').classList.remove('open');
+    }
+    return;
+  }
+  if (activeAgentDlg && activeAgentDlg.id === first.id) return;
+  activeAgentDlg = first;
+  const isVault = first.kind === 'vault' || !!first.save_to_vault;
+  $('agentDlgBadge').textContent = isVault ? '🔒 Karpat VPS Vault · AES-256' : 'Karpat Computer';
+  $('agentDlgBadge').className = 'quiet-badge ' + (isVault ? 'ok' : '');
+  $('agentDlgTitle').textContent = first.title || 'Karpat Computer';
+  $('agentDlgDesc').textContent = first.description || '';
+  const fieldsEl = $('agentDlgFields');
+  fieldsEl.innerHTML = '';
+  for (const f of (first.fields || [])) {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'display:flex;flex-direction:column;gap:4px;';
+    if (f.type === 'checkbox') {
+      wrap.innerHTML = `<label style="display:flex;align-items:center;gap:8px;font-size:12.5px;"><input type="checkbox" data-k="${esc(f.name)}" ${f.default==='true'?'checked':''}> ${esc(f.label||f.name)}</label>`;
+    } else if (f.type === 'select') {
+      wrap.innerHTML = `<label class="row-sub">${esc(f.label||f.name)}</label><select class="field" data-k="${esc(f.name)}">${(f.options||[]).map(o=>`<option value="${esc(o)}" ${o===f.default?'selected':''}>${esc(o)}</option>`).join('')}</select>`;
+    } else if (f.type === 'textarea') {
+      wrap.innerHTML = `<label class="row-sub">${esc(f.label||f.name)}</label><textarea class="field" style="min-height:80px;" data-k="${esc(f.name)}" placeholder="${esc(f.placeholder||'')}">${esc(f.default||'')}</textarea>`;
+    } else {
+      wrap.innerHTML = `<label class="row-sub">${esc(f.label||f.name)}</label><input class="field" type="${f.type==='password'?'password':'text'}" data-k="${esc(f.name)}" placeholder="${esc(f.placeholder||'')}" value="${esc(f.default||'')}" ${f.required?'required':''} autocomplete="off">`;
+    }
+    fieldsEl.appendChild(wrap);
+  }
+  const actEl = $('agentDlgActions');
+  actEl.innerHTML = '';
+  const cBtn = document.createElement('button');
+  cBtn.type = 'button'; cBtn.className = 'btn'; cBtn.textContent = first.cancel_label || 'Cancel';
+  cBtn.onclick = cancelAgentDlg;
+  actEl.appendChild(cBtn);
+  const actions = (first.actions && first.actions.length) ? first.actions : [first.submit_label || (isVault ? 'Encrypt & save to VPS Vault' : 'Continue')];
+  actions.forEach((lbl, idx) => {
+    const b = document.createElement('button');
+    b.type = idx === 0 ? 'submit' : 'button';
+    b.className = idx === 0 ? (isVault ? 'btn green' : 'btn solid') : 'btn';
+    b.textContent = lbl;
+    if (idx > 0) b.onclick = () => submitAgentDlg(lbl);
+    actEl.appendChild(b);
+  });
+  $('agentDlgModal').classList.add('open');
+}
+async function submitAgentDlg(actionName) {
+  if (!activeAgentDlg) return;
+  const dlg = activeAgentDlg;
+  const values = {};
+  $('agentDlgFields').querySelectorAll('[data-k]').forEach(el => {
+    values[el.dataset.k] = el.type === 'checkbox' ? (el.checked ? 'true' : 'false') : el.value;
+  });
+  activeAgentDlg = null;
+  $('agentDlgModal').classList.remove('open');
+  const res = await api('/dialogs/' + encodeURIComponent(dlg.id) + '/resolve', 'POST', { action: actionName || 'submit', values });
+  if (res && res.saved_to_vault) toast('Saved encrypted to VPS Vault');
+  pollState();
+}
+async function cancelAgentDlg() {
+  if (!activeAgentDlg) return;
+  const dlg = activeAgentDlg;
+  activeAgentDlg = null;
+  $('agentDlgModal').classList.remove('open');
+  await api('/dialogs/' + encodeURIComponent(dlg.id) + '/cancel', 'POST', {});
+  pollState();
+}
+$('agentDlgX').onclick = cancelAgentDlg;
+$('agentDlgForm').onsubmit = e => {
+  e.preventDefault();
+  const act = (activeAgentDlg && activeAgentDlg.actions && activeAgentDlg.actions[0]) || 'submit';
+  submitAgentDlg(act);
+};
 
 // Connect Harness Modal
 const connHints = {

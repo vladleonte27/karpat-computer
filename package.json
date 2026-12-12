@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./internal/connect/opencode_plugin/server.js",
+    "./gui": "./internal/connect/opencode_plugin/gui-experimental.cjs",
     "./gui-experimental": "./internal/connect/opencode_plugin/gui-experimental.cjs"
   }
 }

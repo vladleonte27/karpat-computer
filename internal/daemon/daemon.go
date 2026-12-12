@@ -79,6 +79,7 @@ type Server struct {
 	vault    *vault.Store
 	routines *routines.Scheduler
 	library  *library.Indexer
+	dialogs  *dialogHub
 
 	cmdMu sync.Mutex // serializes agent browser mutations; control/input endpoints never block on this
 
@@ -147,6 +148,7 @@ func New(cfg Config) (*Server, error) {
 		policy:     polEng,
 		vault:      vltStore,
 		library:    libIdx,
+		dialogs:    newDialogHub(),
 		sseClients: make(map[chan ActionLogEntry]struct{}),
 	}
 
@@ -201,6 +203,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/input", s.requireAuth(s.handleInput))
 	mux.HandleFunc("/mcp", s.requireAuth(s.handleMCP))
 	s.registerV2Routes(mux)
+	s.registerDialogRoutes(mux)
 	return mux
 }
 
@@ -484,6 +487,7 @@ func (s *Server) handleLog(w http.ResponseWriter, _ *http.Request) {
 		"recording":         s.recorder.Status(),
 		"policy":            s.policy.Config(),
 		"pending_approvals": s.policy.ListPending(),
+		"pending_dialogs":   s.dialogs.list(),
 		"desktop":           deskSt,
 	})
 }
@@ -649,6 +653,10 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 		s.hold.AddSteer(note)
 		s.recordAction("steer", "human steer: "+note, nil, "", "", "", "")
 		return CmdResponse{OK: true, Out: "steer note queued for agent", Data: map[string]any{"note": note}}
+	case "vault_request":
+		return s.execVaultRequest(ctx, opts)
+	case "ask_dialog":
+		return s.execAskDialog(ctx, opts)
 	}
 
 	// Wait outside cmdMu if human currently holds control (never fight the human!).

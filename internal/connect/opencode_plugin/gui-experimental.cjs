@@ -455,6 +455,296 @@ function createDockOverlay(baseURL, token) {
   };
 }
 
+function startDialogWatcher(ctx, baseURL, token) {
+  let stopped = false;
+  const openDialogs = new Map(); // id -> { close() }
+
+  function authHeaders(extra) {
+    const h = Object.assign({}, extra || {});
+    if (token) h["X-Karpat-Token"] = token;
+    return h;
+  }
+
+  function showToast(title, desc) {
+    try {
+      if (ctx && ctx.toast && typeof ctx.toast.show === "function") {
+        ctx.toast.show({ title: title, description: desc || "" });
+      }
+    } catch (_) {}
+  }
+
+  function buildDialogCard(req, closeUI) {
+    const isVault = req.kind === "vault" || !!req.save_to_vault;
+    let settled = false;
+
+    const card = document.createElement("div");
+    card.style.cssText =
+      "width:440px;max-width:92vw;background:#14161b;color:#eef0f4;" +
+      "border:1px solid rgba(255,255,255,0.12);border-radius:14px;padding:18px 20px;" +
+      "box-shadow:0 24px 64px rgba(0,0,0,0.68);display:flex;flex-direction:column;gap:12px;" +
+      "font:13px/1.45 -apple-system,BlinkMacSystemFont,Inter,sans-serif;";
+
+    // Header badge + title
+    const top = document.createElement("div");
+    top.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;";
+    const badge = document.createElement("span");
+    badge.style.cssText = isVault
+      ? "display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(34,197,94,0.14);color:#4ade80;border:1px solid rgba(34,197,94,0.26);"
+      : "display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(59,130,246,0.15);color:#93c5fd;border:1px solid rgba(59,130,246,0.28);";
+    badge.textContent = isVault ? "🔒 Karpat VPS Vault · AES-256" : "Karpat Computer";
+    top.appendChild(badge);
+
+    const xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.textContent = "×";
+    xBtn.style.cssText = "border:none;background:transparent;color:#8e95a3;font-size:18px;cursor:pointer;line-height:1;padding:2px 4px;";
+    xBtn.onclick = function () { cancelDialog(); };
+    top.appendChild(xBtn);
+    card.appendChild(top);
+
+    const h = document.createElement("div");
+    h.textContent = req.title || "Karpat Computer";
+    h.style.cssText = "font-size:15px;font-weight:600;letter-spacing:-0.015em;color:#ffffff;";
+    card.appendChild(h);
+
+    if (req.description) {
+      const p = document.createElement("div");
+      p.textContent = req.description;
+      p.style.cssText = "font-size:12.5px;color:#9ea5b3;line-height:1.45;";
+      card.appendChild(p);
+    }
+
+    const form = document.createElement("form");
+    form.style.cssText = "display:flex;flex-direction:column;gap:10px;margin-top:2px;";
+    const inputs = {};
+
+    const fields = Array.isArray(req.fields) ? req.fields : [];
+    fields.forEach(function (f, idx) {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;flex-direction:column;gap:4px;";
+      const lbl = document.createElement("label");
+      lbl.textContent = f.label || f.name;
+      lbl.style.cssText = "font-size:11.5px;font-weight:500;color:#c2c7d1;";
+
+      let el;
+      const baseCss =
+        "width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;" +
+        "border:1px solid rgba(255,255,255,0.12);background:#0c0e12;color:#f3f4f6;" +
+        "font:13px/1.35 -apple-system,Inter,sans-serif;outline:none;";
+
+      if (f.type === "select" && Array.isArray(f.options)) {
+        el = document.createElement("select");
+        el.style.cssText = baseCss;
+        f.options.forEach(function (opt) {
+          const o = document.createElement("option");
+          o.value = opt;
+          o.textContent = opt;
+          if (f.default && opt === f.default) o.selected = true;
+          el.appendChild(o);
+        });
+      } else if (f.type === "textarea") {
+        el = document.createElement("textarea");
+        el.rows = 3;
+        el.placeholder = f.placeholder || "";
+        el.value = f.default || "";
+        el.style.cssText = baseCss + "resize:vertical;";
+      } else if (f.type === "checkbox") {
+        const line = document.createElement("label");
+        line.style.cssText = "display:flex;align-items:center;gap:8px;cursor:pointer;color:#e5e7eb;font-size:12.5px;";
+        el = document.createElement("input");
+        el.type = "checkbox";
+        el.checked = f.default === "true" || f.default === "1";
+        line.appendChild(el);
+        const span = document.createElement("span");
+        span.textContent = f.label || f.name;
+        line.appendChild(span);
+        row.appendChild(line);
+        inputs[f.name] = { el: el, type: "checkbox" };
+        form.appendChild(row);
+        return;
+      } else {
+        el = document.createElement("input");
+        el.type = f.type === "password" ? "password" : "text";
+        el.placeholder = f.placeholder || "";
+        el.value = f.default || "";
+        el.autocomplete = "off";
+        el.spellcheck = false;
+        el.style.cssText = baseCss;
+      }
+      if (f.required) el.required = true;
+      if (idx === 0) setTimeout(function () { try { el.focus(); } catch (_) {} }, 30);
+      row.appendChild(lbl);
+      row.appendChild(el);
+      inputs[f.name] = { el: el, type: f.type || "text" };
+      form.appendChild(row);
+    });
+
+    function collectValues() {
+      const out = {};
+      Object.keys(inputs).forEach(function (k) {
+        const it = inputs[k];
+        out[k] = it.type === "checkbox" ? (it.el.checked ? "true" : "false") : String(it.el.value || "");
+      });
+      return out;
+    }
+
+    async function submitDialog(actionName) {
+      if (settled) return;
+      settled = true;
+      try {
+        const r = await fetch(baseURL + "/dialogs/" + encodeURIComponent(req.id) + "/resolve", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ action: actionName || "submit", values: collectValues() }),
+        });
+        const j = await r.json().catch(function () { return {}; });
+        if (j && j.saved_to_vault) {
+          showToast("Saved encrypted to VPS Vault", req.domain || req.label || "");
+        }
+      } catch (_) {}
+      openDialogs.delete(req.id);
+      closeUI();
+    }
+
+    async function cancelDialog() {
+      if (settled) return;
+      settled = true;
+      try {
+        await fetch(baseURL + "/dialogs/" + encodeURIComponent(req.id) + "/cancel", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: "{}",
+        });
+      } catch (_) {}
+      openDialogs.delete(req.id);
+      closeUI();
+    }
+
+    // Footer action buttons
+    const foot = document.createElement("div");
+    foot.style.cssText = "display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:6px;flex-wrap:wrap;";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = req.cancel_label || "Cancel";
+    cancelBtn.style.cssText =
+      "height:32px;padding:0 13px;border-radius:8px;border:1px solid rgba(255,255,255,0.12);" +
+      "background:transparent;color:#c2c7d1;font-size:12.5px;font-weight:500;cursor:pointer;";
+    cancelBtn.onclick = function () { cancelDialog(); };
+    foot.appendChild(cancelBtn);
+
+    if (Array.isArray(req.actions) && req.actions.length > 0) {
+      req.actions.forEach(function (act, i) {
+        const ab = document.createElement("button");
+        ab.type = i === 0 ? "submit" : "button";
+        ab.textContent = act;
+        ab.style.cssText = i === 0
+          ? "height:32px;padding:0 14px;border-radius:8px;border:none;background:#f3f4f6;color:#0e1015;font-size:12.5px;font-weight:600;cursor:pointer;"
+          : "height:32px;padding:0 13px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:#1f242e;color:#eef0f4;font-size:12.5px;font-weight:500;cursor:pointer;";
+        if (i > 0) ab.onclick = function () { submitDialog(act); };
+        foot.appendChild(ab);
+      });
+    } else {
+      const okBtn = document.createElement("button");
+      okBtn.type = "submit";
+      okBtn.textContent = req.submit_label || (isVault ? "Encrypt & save to VPS Vault" : "Continue");
+      okBtn.style.cssText = isVault
+        ? "height:32px;padding:0 14px;border-radius:8px;border:none;background:#22c55e;color:#06210f;font-size:12.5px;font-weight:600;cursor:pointer;"
+        : "height:32px;padding:0 14px;border-radius:8px;border:none;background:#f3f4f6;color:#0e1015;font-size:12.5px;font-weight:600;cursor:pointer;";
+      foot.appendChild(okBtn);
+    }
+
+    form.onsubmit = function (e) {
+      e.preventDefault();
+      const firstAct = Array.isArray(req.actions) && req.actions.length > 0 ? req.actions[0] : "submit";
+      submitDialog(firstAct);
+    };
+    form.appendChild(foot);
+    card.appendChild(form);
+    card._onDismiss = cancelDialog;
+    return card;
+  }
+
+  function presentDialog(req) {
+    if (!req || !req.id || openDialogs.has(req.id)) return;
+    // Prefer OpenCode Desktop's native modal dialog overlay if available, else self-contained centered backdrop.
+    const bg = document.createElement("div");
+    bg.style.cssText =
+      "position:fixed;inset:0;z-index:10050;background:rgba(5,7,11,0.68);backdrop-filter:blur(5px);" +
+      "display:flex;align-items:center;justify-content:center;padding:16px;";
+    let closed = false;
+    function closeUI() {
+      if (closed) return;
+      closed = true;
+      window.removeEventListener("keydown", onEsc);
+      bg.remove();
+    }
+    const card = buildDialogCard(req, closeUI);
+    function onEsc(e) {
+      if (e.key === "Escape") card._onDismiss();
+    }
+    window.addEventListener("keydown", onEsc);
+    bg.addEventListener("click", function (e) { if (e.target === bg) card._onDismiss(); });
+    bg.appendChild(card);
+    document.body.appendChild(bg);
+    openDialogs.set(req.id, { close: closeUI });
+  }
+
+  async function syncPending() {
+    if (stopped) return;
+    try {
+      const r = await fetch(baseURL + "/dialogs", { headers: authHeaders() });
+      const j = await r.json();
+      if (!j || !j.ok || !Array.isArray(j.dialogs)) return;
+      const activeIDs = new Set();
+      j.dialogs.forEach(function (d) {
+        activeIDs.add(d.id);
+        presentDialog(d);
+      });
+      openDialogs.forEach(function (handle, id) {
+        if (!activeIDs.has(id)) {
+          handle.close();
+          openDialogs.delete(id);
+        }
+      });
+    } catch (_) {}
+  }
+
+  // Real-time SSE listener (instant ~20ms dialog popup!) + 2.5s safety poll
+  let es = null;
+  function connectSSE() {
+    if (stopped || typeof EventSource === "undefined") return;
+    try {
+      const u = baseURL + "/events" + (token ? "?t=" + encodeURIComponent(token) : "");
+      es = new EventSource(u);
+      es.onmessage = function (ev) {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data && (data.cmd === "dialog.open" || data.cmd === "dialog.closed")) {
+            syncPending();
+          }
+        } catch (_) {}
+      };
+      es.onerror = function () {
+        if (es) { try { es.close(); } catch (_) {} es = null; }
+        if (!stopped) setTimeout(connectSSE, 3000);
+      };
+    } catch (_) {}
+  }
+
+  syncPending();
+  connectSSE();
+  const poll = setInterval(syncPending, 2500);
+
+  return function destroy() {
+    stopped = true;
+    clearInterval(poll);
+    if (es) { try { es.close(); } catch (_) {} }
+    openDialogs.forEach(function (h) { h.close(); });
+    openDialogs.clear();
+  };
+}
+
 module.exports = Plugin.define({
   icons: {
     computer: KARPAT_ICON_SVG,
@@ -476,8 +766,10 @@ module.exports = Plugin.define({
     const iconName = (ctx.icons && ctx.icons.computer) || "layout-right";
 
     const dockOverlay = createDockOverlay(baseURL, token);
+    const stopDialogs = startDialogWatcher(ctx, baseURL, token);
     if (ctx.signal && typeof ctx.signal.addEventListener === "function") {
       ctx.signal.addEventListener("abort", function () {
+        stopDialogs();
         dockOverlay.destroy();
       });
     }

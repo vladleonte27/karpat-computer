@@ -304,6 +304,39 @@ func MCPTools() []map[string]any {
 			},
 		},
 		{
+			"name":        "computer_vault_request",
+			"description": "Pop a native encrypted Vault credential dialog directly inside the user's OpenCode conversation (and live viewer) so the user can securely enter a login, API key, or contact info directly into the VPS AES-256 Vault. The AI NEVER sees the password or secret — returns only the redacted vault item_id so you can immediately call computer_vault_fill.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"domain":      map[string]any{"type": "string", "description": "Target site domain (e.g. dash.cloudflare.com)"},
+					"label":       map[string]any{"type": "string", "description": "Human-friendly label (e.g. Cloudflare Admin)"},
+					"kind":        map[string]any{"type": "string", "enum": []string{"login", "api_key", "contact"}, "description": "Credential type (default login)"},
+					"reason":      map[string]any{"type": "string", "description": "Short explanation shown to the user in the dialog"},
+					"timeout_sec": map[string]any{"type": "integer", "description": "Seconds to wait for user input (default 300)"},
+				},
+			},
+		},
+		{
+			"name":        "computer_ask_dialog",
+			"description": "Create an interactive dialogue / form / confirmation / choice picker directly inside the user's OpenCode conversation (and live viewer) and wait for their structured response. Any field with type='password' is automatically encrypted into the VPS Vault and redacted from the LLM response.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"title"},
+				"properties": map[string]any{
+					"title":         map[string]any{"type": "string", "description": "Dialog heading"},
+					"description":   map[string]any{"type": "string", "description": "Short explanation shown under the title"},
+					"fields":        map[string]any{"type": "array", "description": "Optional form inputs [{name, label, type: text|password|textarea|select|checkbox, placeholder, options, required, default}]", "items": map[string]any{"type": "object"}},
+					"actions":       map[string]any{"type": "array", "description": "Optional quick action buttons (e.g. ['Approve & Deploy', 'Dry Run'])", "items": map[string]any{"type": "string"}},
+					"submit_label":  map[string]any{"type": "string", "description": "Primary button text (default Continue)"},
+					"cancel_label":  map[string]any{"type": "string", "description": "Cancel button text (default Cancel)"},
+					"save_to_vault": map[string]any{"type": "boolean", "description": "Also store submitted fields encrypted in VPS Vault"},
+					"domain":        map[string]any{"type": "string", "description": "Optional domain when saving to vault"},
+					"timeout_sec":   map[string]any{"type": "integer", "description": "Seconds to wait for user response (default 300)"},
+				},
+			},
+		},
+		{
 			"name":        "computer_vault_list",
 			"description": "List encrypted Vault metadata (domains, labels, usernames). Never exposes passwords or secrets.",
 			"inputSchema": map[string]any{
@@ -685,6 +718,10 @@ func mapMCPToolToCmd(name string, args map[string]any) (CmdRequest, bool) {
 		return CmdRequest{Cmd: "drag", Args: []string{str("x1"), str("y1"), str("x2"), str("y2")}}, true
 	case "computer_upload":
 		return CmdRequest{Cmd: "upload", Args: []string{str("ref"), str("path")}}, true
+	case "computer_vault_request":
+		return CmdRequest{Cmd: "vault_request", Opts: args}, true
+	case "computer_ask_dialog":
+		return CmdRequest{Cmd: "ask_dialog", Opts: args}, true
 	case "computer_vault_list":
 		return CmdRequest{Cmd: "vault_list", Args: []string{str("kind")}}, true
 	case "computer_vault_fill":

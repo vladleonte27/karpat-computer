@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./server.js",
+    "./gui": "./gui-experimental.cjs",
     "./gui-experimental": "./gui-experimental.cjs"
   }
 }
