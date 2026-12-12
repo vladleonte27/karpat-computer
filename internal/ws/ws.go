@@ -19,12 +19,50 @@ import (
 
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-// Conn is a minimal, zero-dependency RFC 6455 WebSocket client built for CDP.
+// Conn is a minimal, zero-dependency RFC 6455 WebSocket connection (client or server).
 type Conn struct {
-	raw net.Conn
-	br  *bufio.Reader
-	wmu sync.Mutex
-	rmu sync.Mutex
+	raw    net.Conn
+	br     *bufio.Reader
+	server bool // server frames MUST NOT be masked; client frames MUST be masked
+	wmu    sync.Mutex
+	rmu    sync.Mutex
+}
+
+// Accept upgrades an incoming HTTP request to an RFC 6455 WebSocket connection (for /vnc RFB proxy).
+func Accept(w http.ResponseWriter, r *http.Request, preferredSubprotocol string) (*Conn, error) {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return nil, errors.New("missing Upgrade: websocket header")
+	}
+	secKey := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key"))
+	if secKey == "" {
+		return nil, errors.New("missing Sec-WebSocket-Key")
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		return nil, errors.New("response writer does not support hijacking")
+	}
+	raw, rw, err := hj.Hijack()
+	if err != nil {
+		return nil, err
+	}
+	sum := sha1.Sum([]byte(secKey + wsGUID))
+	accept := base64.StdEncoding.EncodeToString(sum[:])
+
+	var sb strings.Builder
+	sb.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
+	sb.WriteString("Upgrade: websocket\r\n")
+	sb.WriteString("Connection: Upgrade\r\n")
+	fmt.Fprintf(&sb, "Sec-WebSocket-Accept: %s\r\n", accept)
+	if preferredSubprotocol != "" && strings.Contains(r.Header.Get("Sec-WebSocket-Protocol"), preferredSubprotocol) {
+		fmt.Fprintf(&sb, "Sec-WebSocket-Protocol: %s\r\n", preferredSubprotocol)
+	}
+	sb.WriteString("\r\n")
+	if _, err := io.WriteString(raw, sb.String()); err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	_ = raw.SetDeadline(time.Time{})
+	return &Conn{raw: raw, br: rw.Reader, server: true}, nil
 }
 
 // Dial connects to an unencrypted ws:// endpoint (e.g. local Chromium CDP on 127.0.0.1).
@@ -87,9 +125,14 @@ func Dial(rawURL string, timeout time.Duration) (*Conn, error) {
 	return &Conn{raw: conn, br: br}, nil
 }
 
-// WriteText sends a masked RFC 6455 text frame (client-to-server frames MUST be masked).
+// WriteText sends an RFC 6455 text frame.
 func (c *Conn) WriteText(payload []byte) error {
 	return c.writeFrame(0x1, payload)
+}
+
+// WriteBinary sends an RFC 6455 binary frame (used by /vnc RFB proxy).
+func (c *Conn) WriteBinary(payload []byte) error {
+	return c.writeFrame(0x2, payload)
 }
 
 func (c *Conn) writeFrame(opcode byte, payload []byte) error {
@@ -100,17 +143,33 @@ func (c *Conn) writeFrame(opcode byte, payload []byte) error {
 	header[0] = 0x80 | (opcode & 0x0f) // FIN=1
 	n := len(payload)
 	idx := 2
+	maskBit := byte(0x80)
+	if c.server {
+		maskBit = 0
+	}
 	switch {
 	case n < 126:
-		header[1] = 0x80 | byte(n)
+		header[1] = maskBit | byte(n)
 	case n <= 65535:
-		header[1] = 0x80 | 126
+		header[1] = maskBit | 126
 		binary.BigEndian.PutUint16(header[2:4], uint16(n))
 		idx = 4
 	default:
-		header[1] = 0x80 | 127
+		header[1] = maskBit | 127
 		binary.BigEndian.PutUint64(header[2:10], uint64(n))
 		idx = 10
+	}
+
+	if c.server {
+		if _, err := c.raw.Write(header[:idx]); err != nil {
+			return err
+		}
+		if n > 0 {
+			if _, err := c.raw.Write(payload); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 
 	var mask [4]byte

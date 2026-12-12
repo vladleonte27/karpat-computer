@@ -46,11 +46,13 @@ type ActionOutcome struct {
 
 // Config configures the embedded Chromium CDP backend.
 type Config struct {
-	ChromePath string
-	ProfileDir string
-	Width      int
-	Height     int
-	NoPointer  bool
+	ChromePath    string
+	ProfileDir    string
+	Width         int
+	Height        int
+	NoPointer     bool
+	DisplayEnv    string // If non-empty (Full Desktop mode), launch visible Chrome inside Xvfb display
+	BlockTracking bool   // Block ad pixels & analytics trackers (Ghost notrack rule)
 }
 
 type rpcReq struct {
@@ -132,17 +134,17 @@ func Start(cfg Config) (*Browser, error) {
 	}
 
 	args := []string{
-		"--headless=new",
 		"--mute-audio",
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-background-networking",
 		"--disable-background-timer-throttling",
+		"--disable-blink-features=AutomationControlled",
+		"--disable-features=AutomationControlled,CalculateNativeWinOcclusion",
 		"--disable-client-side-phishing-detection",
 		"--disable-default-apps",
 		"--disable-dev-shm-usage",
 		"--disable-extensions",
-		"--disable-gpu",
 		"--disable-popup-blocking",
 		"--disable-sync",
 		"--metrics-recording-only",
@@ -154,11 +156,19 @@ func Start(cfg Config) (*Browser, error) {
 		"--user-data-dir=" + cfg.ProfileDir,
 		"about:blank",
 	}
+	if cfg.DisplayEnv == "" {
+		args = append([]string{"--headless=new", "--disable-gpu"}, args...)
+	} else {
+		args = append([]string{"--ozone-platform=x11", "--window-position=0,0"}, args...)
+	}
 	if os.Geteuid() == 0 {
 		args = append([]string{"--no-sandbox"}, args...)
 	}
 
 	cmd := exec.Command(chromeBin, args...)
+	if cfg.DisplayEnv != "" {
+		cmd.Env = append(os.Environ(), "DISPLAY="+cfg.DisplayEnv)
+	}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
@@ -202,6 +212,9 @@ func Start(cfg Config) (*Browser, error) {
 		"deviceScaleFactor": 1,
 		"mobile":            false,
 	})
+	if cfg.BlockTracking {
+		b.EnableTrackingBlock(ctx)
+	}
 	// Capture an initial blank frame so the viewer always has something immediately.
 	_, _ = b.CaptureFrame(ctx, 65)
 	return b, nil

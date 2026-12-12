@@ -138,6 +138,223 @@ func MCPTools() []map[string]any {
 				},
 			},
 		},
+		{
+			"name":        "computer_hover",
+			"description": "Hover over an element ref to reveal hover menus or tooltips.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"ref"},
+				"properties": map[string]any{
+					"ref": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "computer_select",
+			"description": "Select an option by visible label or value inside a <select> ref.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"ref", "option"},
+				"properties": map[string]any{
+					"ref":    map[string]any{"type": "string"},
+					"option": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "computer_back",
+			"description": "Navigate browser history back.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"name":        "computer_forward",
+			"description": "Navigate browser history forward.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"name":        "computer_tabs",
+			"description": "List open browser tabs with titles and URLs.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"name":        "computer_click_xy",
+			"description": "Click viewport coordinates (fallback for canvas/WebGL controls without accessibility refs).",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"x", "y"},
+				"properties": map[string]any{
+					"x":      map[string]any{"type": "integer"},
+					"y":      map[string]any{"type": "integer"},
+					"button": map[string]any{"type": "string", "enum": []string{"left", "right"}},
+				},
+			},
+		},
+		{
+			"name":        "computer_drag",
+			"description": "Drag from (x1, y1) to (x2, y2) smoothly.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"x1", "y1", "x2", "y2"},
+				"properties": map[string]any{
+					"x1": map[string]any{"type": "integer"},
+					"y1": map[string]any{"type": "integer"},
+					"x2": map[string]any{"type": "integer"},
+					"y2": map[string]any{"type": "integer"},
+				},
+			},
+		},
+		{
+			"name":        "computer_upload",
+			"description": "Attach a local VPS file to a file input ref.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"ref", "path"},
+				"properties": map[string]any{
+					"ref":  map[string]any{"type": "string"},
+					"path": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "computer_vault_list",
+			"description": "List encrypted Vault metadata (domains, labels, usernames). Never exposes passwords or secrets.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"kind": map[string]any{"type": "string", "enum": []string{"login", "contact", "api_key"}},
+				},
+			},
+		},
+		{
+			"name":        "computer_vault_fill",
+			"description": "Securely autofill a form ref directly from the local AES-256-GCM Vault without exposing the secret to the LLM.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"ref", "item", "field"},
+				"properties": map[string]any{
+					"ref":   map[string]any{"type": "string", "description": "Input ref from latest snapshot"},
+					"item":  map[string]any{"type": "string", "description": "Vault item ID or domain (e.g. dash.cloudflare.com)"},
+					"field": map[string]any{"type": "string", "enum": []string{"username", "password", "email", "phone", "full_name", "address", "secret"}},
+					"enter": map[string]any{"type": "boolean"},
+				},
+			},
+		},
+		{
+			"name":        "skill_list",
+			"description": "List all learned (Teach a Skill) and manually authored SKILL.md workflows.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"name":        "skill_read",
+			"description": "Read a skill's full portable SKILL.md instructions and structured steps.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"slug"},
+				"properties": map[string]any{
+					"slug": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "skill_save",
+			"description": "Create or update a reusable SKILL.md workflow.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"name", "skill_md"},
+				"properties": map[string]any{
+					"name":        map[string]any{"type": "string"},
+					"description": map[string]any{"type": "string"},
+					"skill_md":    map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "skill_run",
+			"description": "Fast-replay a learned skill's structured recipe.json steps (zero LLM tokens when selectors match; falls back to SKILL.md if layout changed).",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"slug"},
+				"properties": map[string]any{
+					"slug": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "skill_delete",
+			"description": "Delete a saved skill by slug.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"slug"},
+				"properties": map[string]any{
+					"slug": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "routine_list",
+			"description": "List all scheduled cron routines (enabled/paused, schedule, last run status).",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"name":        "routine_create",
+			"description": "Create a recurring cron routine (e.g. '15 16 * * 1-5' or '@daily') that runs a learned skill, shell command, or URL check.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"name", "schedule"},
+				"properties": map[string]any{
+					"name":       map[string]any{"type": "string"},
+					"schedule":   map[string]any{"type": "string", "description": "5-field cron or @hourly/@daily/@weekdays"},
+					"skill_slug": map[string]any{"type": "string"},
+					"command":    map[string]any{"type": "string"},
+					"url":        map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "routine_toggle",
+			"description": "Pause or resume a scheduled routine.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"id", "enabled"},
+				"properties": map[string]any{
+					"id":      map[string]any{"type": "string"},
+					"enabled": map[string]any{"type": "boolean"},
+				},
+			},
+		},
+		{
+			"name":        "routine_delete",
+			"description": "Delete a scheduled routine by ID.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"id"},
+				"properties": map[string]any{
+					"id": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "library_list",
+			"description": "List saved screenshots, reports, and files in the Artifact Library.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"category": map[string]any{"type": "string", "enum": []string{"all", "media", "page", "file"}},
+					"query":    map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			"name":        "desktop_launch",
+			"description": "Launch a Linux GUI application inside the isolated Xvfb desktop (requires --mode desktop).",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"command"},
+				"properties": map[string]any{
+					"command": map[string]any{"type": "string"},
+				},
+			},
+		},
 	}
 }
 
@@ -169,7 +386,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 				},
 				"serverInfo": map[string]any{
 					"name":    "karpat-computer",
-					"version": "1.0.0",
+					"version": "2.0.0",
 				},
 			},
 		})
@@ -287,6 +504,56 @@ func mapMCPToolToCmd(name string, args map[string]any) (CmdRequest, bool) {
 		return CmdRequest{Cmd: "status"}, true
 	case "computer_exec":
 		return CmdRequest{Cmd: "exec", Args: []string{str("command")}}, true
+	case "computer_hover":
+		return CmdRequest{Cmd: "hover", Args: []string{str("ref")}}, true
+	case "computer_select":
+		return CmdRequest{Cmd: "select", Args: []string{str("ref"), str("option")}}, true
+	case "computer_back":
+		return CmdRequest{Cmd: "back"}, true
+	case "computer_forward":
+		return CmdRequest{Cmd: "forward"}, true
+	case "computer_tabs":
+		return CmdRequest{Cmd: "tabs"}, true
+	case "computer_click_xy":
+		return CmdRequest{Cmd: "click_xy", Args: []string{str("x"), str("y"), str("button")}}, true
+	case "computer_drag":
+		return CmdRequest{Cmd: "drag", Args: []string{str("x1"), str("y1"), str("x2"), str("y2")}}, true
+	case "computer_upload":
+		return CmdRequest{Cmd: "upload", Args: []string{str("ref"), str("path")}}, true
+	case "computer_vault_list":
+		return CmdRequest{Cmd: "vault_list", Args: []string{str("kind")}}, true
+	case "computer_vault_fill":
+		enter, _ := args["enter"].(bool)
+		return CmdRequest{Cmd: "vault_fill", Args: []string{str("ref"), str("item"), str("field")}, Opts: map[string]any{"enter": enter}}, true
+	case "skill_list":
+		return CmdRequest{Cmd: "skill_list"}, true
+	case "skill_read":
+		return CmdRequest{Cmd: "skill_read", Args: []string{str("slug")}}, true
+	case "skill_save":
+		return CmdRequest{Cmd: "skill_save", Args: []string{str("name"), str("skill_md")}, Opts: map[string]any{"description": str("description")}}, true
+	case "skill_run":
+		return CmdRequest{Cmd: "skill_run", Args: []string{str("slug")}}, true
+	case "skill_delete":
+		return CmdRequest{Cmd: "skill_delete", Args: []string{str("slug")}}, true
+	case "routine_list":
+		return CmdRequest{Cmd: "routine_list"}, true
+	case "routine_create":
+		return CmdRequest{Cmd: "routine_create", Opts: map[string]any{
+			"name":       str("name"),
+			"schedule":   str("schedule"),
+			"skill_slug": str("skill_slug"),
+			"command":    str("command"),
+			"url":        str("url"),
+		}}, true
+	case "routine_toggle":
+		en, _ := args["enabled"].(bool)
+		return CmdRequest{Cmd: "routine_toggle", Args: []string{str("id")}, Opts: map[string]any{"enabled": en}}, true
+	case "routine_delete":
+		return CmdRequest{Cmd: "routine_delete", Args: []string{str("id")}}, true
+	case "library_list":
+		return CmdRequest{Cmd: "library_list", Args: []string{str("category"), str("query")}}, true
+	case "desktop_launch":
+		return CmdRequest{Cmd: "desktop_launch", Args: []string{str("command")}}, true
 	default:
 		return CmdRequest{}, false
 	}

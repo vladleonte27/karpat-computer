@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -19,7 +20,13 @@ import (
 	"time"
 
 	"karpat.cloud/karpat-computer/internal/cdp"
+	"karpat.cloud/karpat-computer/internal/desktop"
 	"karpat.cloud/karpat-computer/internal/hold"
+	"karpat.cloud/karpat-computer/internal/library"
+	"karpat.cloud/karpat-computer/internal/policy"
+	"karpat.cloud/karpat-computer/internal/routines"
+	"karpat.cloud/karpat-computer/internal/skills"
+	"karpat.cloud/karpat-computer/internal/vault"
 )
 
 //go:embed viewer.html
@@ -35,21 +42,33 @@ type ActionLogEntry struct {
 	StopReason string   `json:"stop_reason,omitempty"`
 }
 
-// Config configures the HTTP daemon + embedded viewer + MCP server.
+// Config configures the HTTP daemon + embedded viewer + MCP server + v2 subsystems.
 type Config struct {
 	ListenAddr   string
 	Token        string
 	AllowExec    bool
 	HoldWait     time.Duration
 	SessionName  string
+	ProfileName  string
+	DataDir      string
+	WorkspaceDir string
 	Browser      *cdp.Browser
+	Desktop      *desktop.Manager
 }
 
-// Server exposes Ghost's /cmd contract, /mcp JSON-RPC 2.0, and the interactive /view UI.
+// Server exposes Ghost's /cmd contract, /mcp JSON-RPC 2.0, interactive /view UI,
+// Teach a Skill recorder, Policy/Approvals, Encrypted Vault, Routines, Library, and Desktop VNC.
 type Server struct {
-	cfg     Config
-	browser *cdp.Browser
-	hold    *hold.State
+	cfg      Config
+	browser  *cdp.Browser
+	desktop  *desktop.Manager
+	hold     *hold.State
+	skills   *skills.Store
+	recorder *skills.Recorder
+	policy   *policy.Engine
+	vault    *vault.Store
+	routines *routines.Scheduler
+	library  *library.Indexer
 
 	cmdMu sync.Mutex // serializes agent browser mutations; control/input endpoints never block on this
 
@@ -81,12 +100,59 @@ func New(cfg Config) (*Server, error) {
 	if cfg.SessionName == "" {
 		cfg.SessionName = "default"
 	}
-	return &Server{
+	if cfg.ProfileName == "" {
+		cfg.ProfileName = "default"
+	}
+	if cfg.DataDir == "" {
+		cfg.DataDir = defaultDataDir()
+	}
+	if cfg.WorkspaceDir == "" {
+		cfg.WorkspaceDir = filepath.Join(cfg.DataDir, "workspace")
+	}
+
+	skStore, err := skills.NewStore(filepath.Join(cfg.DataDir, "skills"))
+	if err != nil {
+		return nil, fmt.Errorf("skills store: %w", err)
+	}
+	polEng, err := policy.NewEngine(filepath.Join(cfg.DataDir, "policy.json"))
+	if err != nil {
+		return nil, fmt.Errorf("policy engine: %w", err)
+	}
+	vltStore, err := vault.NewStore(filepath.Join(cfg.DataDir, "vault.enc"), cfg.Token)
+	if err != nil {
+		return nil, fmt.Errorf("vault store: %w", err)
+	}
+	libIdx, err := library.NewIndexer(cfg.WorkspaceDir)
+	if err != nil {
+		return nil, fmt.Errorf("library indexer: %w", err)
+	}
+
+	srv := &Server{
 		cfg:        cfg,
 		browser:    cfg.Browser,
+		desktop:    cfg.Desktop,
 		hold:       hold.New(),
+		skills:     skStore,
+		recorder:   skills.NewRecorder(),
+		policy:     polEng,
+		vault:      vltStore,
+		library:    libIdx,
 		sseClients: make(map[chan ActionLogEntry]struct{}),
-	}, nil
+	}
+
+	sched, err := routines.NewScheduler(filepath.Join(cfg.DataDir, "routines.json"), srv.executeRoutine)
+	if err != nil {
+		return nil, fmt.Errorf("routines scheduler: %w", err)
+	}
+	srv.routines = sched
+	srv.routines.Start()
+	return srv, nil
+}
+
+func (s *Server) Close() {
+	if s.routines != nil {
+		s.routines.Stop()
+	}
 }
 
 func (s *Server) Token() string { return s.cfg.Token }
@@ -94,6 +160,7 @@ func (s *Server) Token() string { return s.cfg.Token }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", s.handleHealth)
+	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/auth", s.handleAuth)
 	mux.HandleFunc("/view", s.requireAuth(s.handleView))
 	mux.HandleFunc("/stream", s.requireAuth(s.handleStream))
@@ -103,6 +170,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/cmd", s.requireAuth(s.handleCmd))
 	mux.HandleFunc("/input", s.requireAuth(s.handleInput))
 	mux.HandleFunc("/mcp", s.requireAuth(s.handleMCP))
+	s.registerV2Routes(mux)
 	return mux
 }
 
@@ -287,20 +355,30 @@ func (s *Server) handleLog(w http.ResponseWriter, _ *http.Request) {
 	u, t := s.lastURL, s.lastTitle
 	s.logMu.RUnlock()
 
+	var deskSt any = map[string]any{"enabled": false, "running": false}
+	if s.desktop != nil {
+		deskSt = s.desktop.Status()
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"session":     s.cfg.SessionName,
-		"held":        held,
-		"held_by":     who,
-		"url":         u,
-		"title":       t,
-		"vw":          vw,
-		"vh":          vh,
-		"viewers":     viewers,
-		"rss_mb":      currentRSSMB(),
-		"stop_class":  stopCls,
-		"stop_reason": stopRsn,
-		"actions":     actions,
+		"ok":                true,
+		"session":           s.cfg.SessionName,
+		"profile":           s.cfg.ProfileName,
+		"held":              held,
+		"held_by":           who,
+		"url":               u,
+		"title":             t,
+		"vw":                vw,
+		"vh":                vh,
+		"viewers":           viewers,
+		"rss_mb":            currentRSSMB(),
+		"stop_class":        stopCls,
+		"stop_reason":       stopRsn,
+		"actions":           actions,
+		"recording":         s.recorder.Status(),
+		"policy":            s.policy.Config(),
+		"pending_approvals": s.policy.ListPending(),
+		"desktop":           deskSt,
 	})
 }
 
@@ -495,6 +573,43 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 		}
 	}
 
+	// Policy / Approvals Gate (runs outside cmdMu so /view stays responsive while human clicks Approve/Deny/Take Over).
+	if s.policy != nil {
+		curURL := ""
+		targetDesc := strings.Join(args, " ")
+		if s.browser != nil {
+			s.logMu.RLock()
+			curURL = s.lastURL
+			s.logMu.RUnlock()
+			if (cmd == "click" || cmd == "dblclick" || cmd == "rclick" || cmd == "fill" || cmd == "select") && len(args) > 0 {
+				if role, name, ok := s.browser.ActiveRefEntry(args[0]); ok {
+					targetDesc = strings.TrimSpace(role + " " + name + " " + targetDesc)
+				}
+			}
+		}
+		if ask, reason := s.policy.Evaluate(cmd, curURL, targetDesc); ask {
+			pending := s.policy.CreatePending(cmd, curURL, targetDesc, reason)
+			s.recordAction("approval.pending", fmt.Sprintf("awaiting approval [%s]: %s — %s", pending.ID, cmd, reason), nil, curURL, "", "approval_required", reason)
+			res := s.policy.Wait(ctx, pending, waitDur)
+			switch res.Decision {
+			case "approve", "always_allow":
+				// approved — continue
+			case "takeover":
+				return CmdResponse{
+					OK:   false,
+					Out:  fmt.Sprintf("paused: human clicked Take Over on approval gate (%s). Retry after handback.", reason),
+					Data: map[string]any{"human_has_control": true, "approval_decision": "takeover"},
+				}
+			default:
+				return CmdResponse{
+					OK:   false,
+					Out:  fmt.Sprintf("STOP [approval_%s]: human did not approve %s (%s)", res.Decision, cmd, reason),
+					Data: map[string]any{"approval_decision": res.Decision, "reason": reason},
+				}
+			}
+		}
+	}
+
 	s.cmdMu.Lock()
 	defer s.cmdMu.Unlock()
 
@@ -522,8 +637,134 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 }
 
 func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, opts map[string]any) CmdResponse {
-	if cmd == "exec" {
+	// Commands that do not require the Chromium browser backend
+	switch cmd {
+	case "exec":
 		return s.runShellExec(ctx, args)
+	case "vault_list":
+		kind := vault.ItemKind("")
+		if len(args) > 0 {
+			kind = vault.ItemKind(args[0])
+		}
+		items := s.vault.ListRedacted(kind)
+		raw, _ := json.MarshalIndent(items, "", "  ")
+		return CmdResponse{OK: true, Out: fmt.Sprintf("%d encrypted vault item(s) (passwords redacted):\n%s", len(items), string(raw)), Data: map[string]any{"items": items}}
+	case "skill_list":
+		list, err := s.skills.List()
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		var lines []string
+		for _, sk := range list {
+			lines = append(lines, fmt.Sprintf("- %s (%s): %s [%d steps]", sk.Slug, sk.Source, sk.Description, len(sk.Steps)))
+		}
+		if len(lines) == 0 {
+			lines = []string{"(no skills saved yet — click Teach a Skill in /view or call skill_save)"}
+		}
+		return CmdResponse{OK: true, Out: strings.Join(lines, "\n"), Data: map[string]any{"skills": list}}
+	case "skill_read":
+		if len(args) == 0 {
+			return CmdResponse{OK: false, Out: "error: skill_read requires <slug>"}
+		}
+		sk, err := s.skills.Get(args[0])
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		return CmdResponse{OK: true, Out: sk.SkillMD, Data: map[string]any{"skill": sk}}
+	case "skill_save":
+		if len(args) < 2 {
+			return CmdResponse{OK: false, Out: "error: skill_save requires <name> <skill_md>"}
+		}
+		desc, _ := opts["description"].(string)
+		sk := &skills.Skill{
+			Slug:        skills.Slugify(args[0]),
+			Name:        args[0],
+			Description: desc,
+			SkillMD:     args[1],
+			Source:      "manual",
+		}
+		if err := s.skills.Save(sk, nil); err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("skill.save", fmt.Sprintf("saved skill %q", sk.Slug), nil, "", "", "", "")
+		return CmdResponse{OK: true, Out: fmt.Sprintf("saved skill %q -> %s/SKILL.md", sk.Slug, sk.Slug), Data: map[string]any{"skill": sk}}
+	case "skill_delete":
+		if len(args) == 0 {
+			return CmdResponse{OK: false, Out: "error: skill_delete requires <slug>"}
+		}
+		if err := s.skills.Delete(args[0]); err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		return CmdResponse{OK: true, Out: "deleted skill " + args[0]}
+	case "skill_run":
+		if len(args) == 0 {
+			return CmdResponse{OK: false, Out: "error: skill_run requires <slug>"}
+		}
+		return s.runSkillRecipe(ctx, args[0])
+	case "routine_list":
+		list := s.routines.List()
+		raw, _ := json.MarshalIndent(list, "", "  ")
+		return CmdResponse{OK: true, Out: fmt.Sprintf("%d routine(s):\n%s", len(list), string(raw)), Data: map[string]any{"routines": list}}
+	case "routine_create":
+		name, _ := opts["name"].(string)
+		sched, _ := opts["schedule"].(string)
+		slug, _ := opts["skill_slug"].(string)
+		shellCmd, _ := opts["command"].(string)
+		u, _ := opts["url"].(string)
+		rt, err := s.routines.Create(routines.Routine{
+			Name:      name,
+			Schedule:  sched,
+			SkillSlug: slug,
+			Command:   shellCmd,
+			URL:       u,
+			Enabled:   true,
+		})
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("routine.create", fmt.Sprintf("created routine %q (%s)", rt.Name, rt.Schedule), nil, "", "", "", "")
+		return CmdResponse{OK: true, Out: fmt.Sprintf("created routine %s (%q, %s)", rt.ID, rt.Name, rt.Schedule), Data: map[string]any{"routine": rt}}
+	case "routine_toggle":
+		if len(args) == 0 {
+			return CmdResponse{OK: false, Out: "error: routine_toggle requires <id>"}
+		}
+		en, _ := opts["enabled"].(bool)
+		rt, err := s.routines.Toggle(args[0], en)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		return CmdResponse{OK: true, Out: fmt.Sprintf("routine %s enabled=%v", rt.ID, rt.Enabled), Data: map[string]any{"routine": rt}}
+	case "routine_delete":
+		if len(args) == 0 {
+			return CmdResponse{OK: false, Out: "error: routine_delete requires <id>"}
+		}
+		if err := s.routines.Delete(args[0]); err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		return CmdResponse{OK: true, Out: "deleted routine " + args[0]}
+	case "library_list":
+		cat := "all"
+		if len(args) > 0 && args[0] != "" {
+			cat = args[0]
+		}
+		q := ""
+		if len(args) > 1 {
+			q = args[1]
+		}
+		items, err := s.library.List(cat, q)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		raw, _ := json.MarshalIndent(items, "", "  ")
+		return CmdResponse{OK: true, Out: fmt.Sprintf("%d artifact(s):\n%s", len(items), string(raw)), Data: map[string]any{"artifacts": items}}
+	case "desktop_launch":
+		if s.desktop == nil {
+			return CmdResponse{OK: false, Out: "error: desktop mode disabled (start daemon with --mode desktop)"}
+		}
+		if err := s.desktop.LaunchApp(strings.Join(args, " ")); err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		return CmdResponse{OK: true, Out: "launched " + strings.Join(args, " ")}
 	}
 	if s.browser == nil {
 		return CmdResponse{OK: false, Out: "error: browser backend not initialized"}
@@ -703,19 +944,125 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		if err != nil {
 			return CmdResponse{OK: false, Out: "error: " + err.Error()}
 		}
+		s.maybeSaveShotArtifact(jpeg)
 		u, t := s.browser.PageInfo(ctx)
 		s.recordAction("shot", fmt.Sprintf("screenshot (%d KB) on %s", len(jpeg)/1024, u), nil, u, t, "", "")
 		return CmdResponse{
 			OK:  true,
 			Out: fmt.Sprintf("captured JPEG screenshot (%d bytes) of %s", len(jpeg), u),
 			Data: map[string]any{
-				"mime":       "image/jpeg",
-				"bytes":      len(jpeg),
-				"image_b64":  base64.StdEncoding.EncodeToString(jpeg),
-				"url":        u,
-				"title":      t,
+				"mime":      "image/jpeg",
+				"bytes":     len(jpeg),
+				"image_b64": base64.StdEncoding.EncodeToString(jpeg),
+				"url":       u,
+				"title":     t,
 			},
 		}
+
+	case "hover":
+		if len(args) == 0 {
+			return CmdResponse{OK: false, Out: "error: hover requires <ref>"}
+		}
+		out, err := s.browser.HoverRef(ctx, args[0])
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("hover", out.Summary, out.Box, out.URL, out.Title, "", "")
+		return outcomeToResp(out)
+
+	case "select":
+		if len(args) < 2 {
+			return CmdResponse{OK: false, Out: "error: select requires <ref> <option>"}
+		}
+		out, err := s.browser.SelectOption(ctx, args[0], args[1])
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("select", out.Summary, out.Box, out.URL, out.Title, "", "")
+		return outcomeToResp(out)
+
+	case "forward":
+		out, err := s.browser.Forward(ctx)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("forward", out.Summary, nil, out.URL, out.Title, "", "")
+		return outcomeToResp(out)
+
+	case "click_xy":
+		if len(args) < 2 {
+			return CmdResponse{OK: false, Out: "error: click_xy requires <x> <y>"}
+		}
+		x := float64(cdp.ParseInt(args[0], 0))
+		y := float64(cdp.ParseInt(args[1], 0))
+		btn := "left"
+		if len(args) > 2 && args[2] != "" {
+			btn = args[2]
+		}
+		out, err := s.browser.ClickXY(ctx, x, y, btn)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("click_xy", out.Summary, out.Box, out.URL, out.Title, "", "")
+		return outcomeToResp(out)
+
+	case "drag":
+		if len(args) < 4 {
+			return CmdResponse{OK: false, Out: "error: drag requires <x1> <y1> <x2> <y2>"}
+		}
+		out, err := s.browser.DragXY(ctx,
+			float64(cdp.ParseInt(args[0], 0)),
+			float64(cdp.ParseInt(args[1], 0)),
+			float64(cdp.ParseInt(args[2], 0)),
+			float64(cdp.ParseInt(args[3], 0)),
+		)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("drag", out.Summary, nil, out.URL, out.Title, "", "")
+		return outcomeToResp(out)
+
+	case "upload":
+		if len(args) < 2 {
+			return CmdResponse{OK: false, Out: "error: upload requires <ref> <filePath>"}
+		}
+		out, err := s.browser.UploadFile(ctx, args[0], args[1:])
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("upload", out.Summary, out.Box, out.URL, out.Title, "", "")
+		return outcomeToResp(out)
+
+	case "tabs":
+		tabs, err := s.browser.ListTabs(ctx)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		var lines []string
+		for i, t := range tabs {
+			mark := " "
+			if t.Active {
+				mark = "*"
+			}
+			lines = append(lines, fmt.Sprintf("%s [%d] %s — %s", mark, i+1, t.Title, t.URL))
+		}
+		return CmdResponse{OK: true, Out: strings.Join(lines, "\n"), Data: map[string]any{"tabs": tabs}}
+
+	case "vault_fill":
+		if len(args) < 3 {
+			return CmdResponse{OK: false, Out: "error: vault_fill requires <ref> <id_or_domain> <field>"}
+		}
+		secretVal, lbl, err := s.vault.ResolveField(args[1], args[2])
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		enter, _ := opts["enter"].(bool)
+		out, err := s.browser.VaultFillRef(ctx, args[0], secretVal, lbl, enter)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("vault_fill", out.Summary, out.Box, out.URL, out.Title, "", "")
+		return outcomeToResp(out)
 
 	case "get":
 		u, t := s.browser.PageInfo(ctx)
@@ -829,15 +1176,57 @@ func (s *Server) handleInput(w http.ResponseWriter, r *http.Request) {
 		if ev.ClickCount <= 0 {
 			ev.ClickCount = 1
 		}
+		var inspected cdp.InspectedElement
+		recording := s.recorder.Active()
+		if recording {
+			inspected = s.browser.InspectPoint(ctx, ev.X, ev.Y)
+		}
 		_ = s.browser.DispatchMouse(ctx, "mouseMoved", ev.X, ev.Y, "none", 0, 0, 0)
 		_ = s.browser.DispatchMouse(ctx, "mousePressed", ev.X, ev.Y, ev.Button, ev.ClickCount, 0, 0)
 		_ = s.browser.DispatchMouse(ctx, "mouseReleased", ev.X, ev.Y, ev.Button, ev.ClickCount, 0, 0)
-		_, _ = s.browser.CaptureFrame(ctx, 68)
+		kf, _ := s.browser.CaptureFrame(ctx, 68)
+		if recording {
+			s.recorder.Record(skills.RawEvent{
+				Kind:        skills.StepClick,
+				URL:         inspected.URL,
+				Role:        inspected.Role,
+				Label:       inspected.Label,
+				Selector:    inspected.Selector,
+				InputType:   inspected.InputType,
+				IsSensitive: inspected.IsSensitive,
+				KeyframeJPG: kf,
+			})
+		}
 	case "wheel":
 		_ = s.browser.DispatchMouse(ctx, "mouseWheel", ev.X, ev.Y, "none", 0, ev.DeltaX, ev.DeltaY)
 		_, _ = s.browser.CaptureFrame(ctx, 68)
+		if s.recorder.Active() {
+			dir := "down"
+			if ev.DeltaY < 0 {
+				dir = "up"
+			}
+			u, _ := s.browser.PageInfo(ctx)
+			s.recorder.Record(skills.RawEvent{Kind: skills.StepScroll, URL: u, Value: dir})
+		}
 	case "type":
 		_, _ = s.browser.TypeText(ctx, ev.Text)
+		if s.recorder.Active() {
+			active := s.browser.InspectActiveElement(ctx)
+			val := active.Value
+			if val == "" {
+				val = ev.Text
+			}
+			s.recorder.Record(skills.RawEvent{
+				Kind:        skills.StepFill,
+				URL:         active.URL,
+				Role:        active.Role,
+				Label:       active.Label,
+				Selector:    active.Selector,
+				InputType:   active.InputType,
+				Value:       val,
+				IsSensitive: active.IsSensitive,
+			})
+		}
 	case "key":
 		txt := ""
 		if ev.Key == "Enter" {
@@ -846,15 +1235,42 @@ func (s *Server) handleInput(w http.ResponseWriter, r *http.Request) {
 		_ = s.browser.DispatchKey(ctx, "keyDown", ev.Key, txt, ev.Modifiers)
 		_ = s.browser.DispatchKey(ctx, "keyUp", ev.Key, "", ev.Modifiers)
 		_, _ = s.browser.CaptureFrame(ctx, 68)
+		if s.recorder.Active() {
+			if ev.Key == "Enter" || ev.Key == "Tab" || ev.Key == "Escape" || ev.Modifiers != 0 {
+				u, _ := s.browser.PageInfo(ctx)
+				s.recorder.Record(skills.RawEvent{Kind: skills.StepPress, URL: u, Key: ev.Key})
+			} else if ev.Key == "Backspace" {
+				active := s.browser.InspectActiveElement(ctx)
+				if !active.IsSensitive && active.Selector != "" {
+					s.recorder.Record(skills.RawEvent{
+						Kind:      skills.StepFill,
+						URL:       active.URL,
+						Role:      active.Role,
+						Label:     active.Label,
+						Selector:  active.Selector,
+						InputType: active.InputType,
+						Value:     active.Value,
+					})
+				}
+			}
+		}
 	case "navigate":
 		out, err := s.browser.Open(ctx, ev.URL)
 		if err == nil {
 			s.recordAction("human.open", "human navigated to "+out.URL, nil, out.URL, out.Title, out.StopClass, out.StopReason)
+			if s.recorder.Active() {
+				s.recorder.Record(skills.RawEvent{Kind: skills.StepNavigate, URL: out.URL})
+			}
 		}
 	case "back":
 		out, err := s.browser.Back(ctx)
 		if err == nil {
 			s.recordAction("human.back", "human "+out.Summary, nil, out.URL, out.Title, "", "")
+		}
+	case "forward":
+		out, err := s.browser.Forward(ctx)
+		if err == nil {
+			s.recordAction("human.forward", "human "+out.Summary, nil, out.URL, out.Title, "", "")
 		}
 	case "reload":
 		out, err := s.browser.Reload(ctx)

@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"karpat.cloud/karpat-computer/internal/cdp"
 	"karpat.cloud/karpat-computer/internal/daemon"
+	"karpat.cloud/karpat-computer/internal/desktop"
 )
 
 func main() {
@@ -77,11 +79,18 @@ func runServe(args []string) {
 	tokenFile := fs.String("token-file", os.Getenv("KC_TOKEN_FILE"), "Path to read/write the bearer token (0600)")
 	chromePath := fs.String("chrome", os.Getenv("KC_CHROME"), "Path to Chromium/Chrome binary")
 	profileDir := fs.String("profile", os.Getenv("KC_PROFILE_DIR"), "Isolated browser profile directory")
+	profileName := fs.String("profile-name", envOr("KC_PROFILE_NAME", "default"), "Named persistent browser profile fork (e.g. default, work, ads)")
+	dataDir := fs.String("data-dir", os.Getenv("KC_DATA_DIR"), "Persistent state directory (skills, vault.enc, policy.json, routines.json, workspace)")
+	workspaceDir := fs.String("workspace", os.Getenv("KC_WORKSPACE_DIR"), "Artifact library / workspace directory")
+	mode := fs.String("mode", envOr("KC_MODE", "browser"), "Runtime mode: browser (lightweight CDP) or desktop (Xvfb + XFCE/Openbox + x11vnc)")
+	display := fs.String("display", envOr("KC_DISPLAY", ":99"), "X11 display for --mode desktop")
+	vncPort := fs.Int("vnc-port", 5900, "Localhost x11vnc port for --mode desktop")
 	sessionName := fs.String("session", envOr("KC_SESSION", "default"), "Session name")
 	width := fs.Int("width", 1280, "Viewport width")
 	height := fs.Int("height", 800, "Viewport height")
-	holdWait := fs.Int("hold-wait", 60, "Seconds agent waits when human clicks Take Over")
+	holdWait := fs.Int("hold-wait", 60, "Seconds agent waits when human clicks Take Over or Approval Gate")
 	allowExec := fs.Bool("allow-exec", os.Getenv("KC_ALLOW_EXEC") == "true", "Allow shell exec tool on VPS")
+	allowTracking := fs.Bool("allow-tracking", os.Getenv("KC_ALLOW_TRACKING") == "true", "Disable ad-pixel tracking blocker")
 	noPointer := fs.Bool("no-pointer", false, "Disable animated pink agent pointer")
 	_ = fs.Parse(args)
 
@@ -92,12 +101,45 @@ func runServe(args []string) {
 		}
 	}
 
+	resolvedDataDir := strings.TrimSpace(*dataDir)
+	if resolvedDataDir == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			resolvedDataDir = filepath.Join(home, ".karpat-computer")
+		}
+	}
+	resolvedProfileDir := strings.TrimSpace(*profileDir)
+	if resolvedProfileDir == "" && resolvedDataDir != "" {
+		resolvedProfileDir = filepath.Join(resolvedDataDir, "profiles", *profileName)
+	}
+
+	var deskMgr *desktop.Manager
+	displayEnv := ""
+	if strings.EqualFold(*mode, "desktop") {
+		deskMgr = desktop.New(desktop.Config{
+			Enabled: true,
+			Display: *display,
+			Width:   *width,
+			Height:  *height,
+			VNCPort: *vncPort,
+		})
+		if err := deskMgr.Start(); err != nil {
+			fmt.Fprintf(os.Stderr, "karpat-computer: warning: desktop mode unavailable (%v), falling back to lightweight browser mode\n", err)
+		} else {
+			displayEnv = deskMgr.DisplayEnv()
+			defer deskMgr.Stop()
+		}
+	} else {
+		deskMgr = desktop.New(desktop.Config{Enabled: false})
+	}
+
 	browser, err := cdp.Start(cdp.Config{
-		ChromePath: *chromePath,
-		ProfileDir: *profileDir,
-		Width:      *width,
-		Height:     *height,
-		NoPointer:  *noPointer,
+		ChromePath:    *chromePath,
+		ProfileDir:    resolvedProfileDir,
+		Width:         *width,
+		Height:        *height,
+		NoPointer:     *noPointer,
+		DisplayEnv:    displayEnv,
+		BlockTracking: !*allowTracking,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "karpat-computer: failed to start browser: %v\n", err)
@@ -106,17 +148,22 @@ func runServe(args []string) {
 	defer browser.Close()
 
 	srv, err := daemon.New(daemon.Config{
-		ListenAddr:  *listen,
-		Token:       resolvedToken,
-		AllowExec:   *allowExec,
-		HoldWait:    time.Duration(*holdWait) * time.Second,
-		SessionName: *sessionName,
-		Browser:     browser,
+		ListenAddr:   *listen,
+		Token:        resolvedToken,
+		AllowExec:    *allowExec,
+		HoldWait:     time.Duration(*holdWait) * time.Second,
+		SessionName:  *sessionName,
+		ProfileName:  *profileName,
+		DataDir:      resolvedDataDir,
+		WorkspaceDir: *workspaceDir,
+		Browser:      browser,
+		Desktop:      deskMgr,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "karpat-computer: daemon init failed: %v\n", err)
 		os.Exit(1)
 	}
+	defer srv.Close()
 
 	if *tokenFile != "" && resolvedToken == "" {
 		if err := os.WriteFile(*tokenFile, []byte(srv.Token()+"\n"), 0o600); err != nil {
@@ -137,11 +184,15 @@ func runServe(args []string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(ctx)
+		srv.Close()
 		browser.Close()
+		if deskMgr != nil {
+			deskMgr.Stop()
+		}
 	}()
 
-	fmt.Fprintf(os.Stderr, "karpat-computer listening on http://%s (chrome pid=%d, allow_exec=%v)\n",
-		*listen, browser.ChromePID(), *allowExec)
+	fmt.Fprintf(os.Stderr, "karpat-computer v2 listening on http://%s (mode=%s, profile=%s, chrome pid=%d, allow_exec=%v)\n",
+		*listen, *mode, *profileName, browser.ChromePID(), *allowExec)
 	fmt.Fprintf(os.Stderr, "live viewer: http://%s/view?t=<token>\n", *listen)
 
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

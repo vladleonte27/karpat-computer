@@ -15,9 +15,11 @@ Works in **Claude Code**, **OpenCode**, **Codex**, **Cursor**, and **Gemini CLI*
 ## What you get
 
 - **Live watch + instant Take Over:** Open `http://127.0.0.1:7700/view` to watch your agent click and type in real time with an animated pointer and live action log. Hit **Take Over** to pause the agent and control the browser yourself (logins, 2FA, CAPTCHAs, checkout), then hit **Hand Back**.
-- **Single ~8 MB static Go binary:** Zero Python, Node, Playwright, Docker, or noVNC bloat. ~15 MB daemon RAM and **0% idle CPU** (live screencast only streams while you are watching).
-- **Ref-driven browser control (10x-30x fewer tokens):** Uses Chromium's accessibility tree compacted to sequential refs (`e1`, `e2`, ...) with structured `"what changed"` diffs instead of sending full screenshots every step.
-- **Steer box + automatic safety stops:** Send live notes mid-task; automatic `STOP` pauses on password fields, 2FA, CAPTCHAs, and payment pages.
+- **Teach a Skill (record once, replay forever):** Click **Teach a Skill** in the live viewer, demonstrate any workflow once, and compile it in under a second into a portable `SKILL.md` + fast-replay `recipe.json`. Passwords and secrets are automatically redacted into Vault placeholders, never saved to disk or prompts.
+- **Zero-knowledge Encrypted Vault + Approvals Policy:** Store domain logins, contacts, and API keys encrypted with AES-256-GCM on your own VPS (`vault.enc`). The daemon autofills forms directly over CDP (`computer_vault_fill`) so the LLM never sees plaintext passwords. Configure `Auto-review`, `Strict`, or `Autonomous` approval modes with per-domain `Ask first` / `Never ask` rules and live inline Approve/Deny banners.
+- **Built-in Cron Routines & Artifact Library:** Schedule any learned skill, URL check, or shell command on a cron with instant Pause/Resume toggles, and browse/download all screenshots and workspace artifacts directly in the viewer.
+- **Dual Mode (Browser or Full Linux Desktop):** Runs as a single ~8 MB static Go binary (~15 MB daemon RAM, **0% idle CPU**) in fast Browser mode by default, or pass `--mode desktop` for an isolated Xvfb + XFCE/Openbox + x11vnc Linux desktop streamed over the built-in Go `/vnc` WebSocket bridge.
+- **Ref-driven browser control (10x-30x fewer tokens):** Uses Chromium's accessibility tree compacted to sequential refs (`e1`, `e2`, ...) with structured `"what changed"` diffs instead of sending full screenshots every step, plus persistent named Chrome profiles and Ghost ad-pixel blocking.
 - **Locked down by default:** Binds `127.0.0.1:7700` only (accessed over SSH tunnel), 256-bit Bearer token auth, and `HttpOnly; SameSite=Lax` viewer session cookies.
 
 ---
