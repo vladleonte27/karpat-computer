@@ -199,6 +199,9 @@ User=${KC_USER}
 Group=${KC_USER}
 WorkingDirectory=${KC_HOME}
 Environment=HOME=${KC_HOME}
+Environment=GOMEMLIMIT=40MiB
+Environment=GOGC=50
+OOMScoreAdjust=-200
 ExecStart=/usr/local/bin/karpat-computer serve \\
   --listen 127.0.0.1:7700 \\
   --mode desktop \\

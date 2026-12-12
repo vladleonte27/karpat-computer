@@ -88,6 +88,13 @@ type Manager struct {
 	xdo     *xdoPipe
 	wheel   wheelAccumulator // vertical
 	hwheel  wheelAccumulator // horizontal (shift+wheel, trackpads)
+
+	// x11vnc is started lazily only while at least one /vnc client is connected,
+	// saving ~18 MB RAM and idle CPU during normal MJPEG viewing.
+	vncMu        sync.Mutex
+	vncProc      *proc
+	vncClients   int
+	vncIdleTimer *time.Timer
 }
 
 // New returns a stopped desktop manager.
@@ -210,14 +217,8 @@ func (m *Manager) Start() error {
 		}
 	}
 
-	if p, err := exec.LookPath("x11vnc"); err == nil {
-		vnc, err := spawn(env, p, "-display", disp, "-localhost",
-			"-rfbport", fmt.Sprint(m.cfg.VNCPort),
-			"-forever", "-shared", "-nopw", "-noxdamage", "-quiet")
-		if err == nil {
-			m.procs = append(m.procs, vnc)
-		}
-	}
+	// x11vnc is intentionally started lazily on first /vnc client in HandleWebsockify
+	// to keep idle RAM minimal on 2-4 GB VPS boxes.
 
 	m.xdo = newXdoPipe(env)
 	m.running = true
@@ -553,6 +554,80 @@ func (m *Manager) spawnApp(argv []string) error {
 	return nil
 }
 
+// ensureVNC lazily starts x11vnc on demand and increments the active client count.
+func (m *Manager) ensureVNC(disp string, port int) error {
+	m.vncMu.Lock()
+	defer m.vncMu.Unlock()
+	if m.vncIdleTimer != nil {
+		m.vncIdleTimer.Stop()
+		m.vncIdleTimer = nil
+	}
+	if !m.vncProc.alive() {
+		p, err := exec.LookPath("x11vnc")
+		if err != nil {
+			return fmt.Errorf("x11vnc not installed")
+		}
+		vnc, err := spawn(m.baseEnv(), p, "-display", disp, "-localhost",
+			"-rfbport", fmt.Sprint(port),
+			"-forever", "-shared", "-nopw", "-noxdamage", "-quiet")
+		if err != nil {
+			return err
+		}
+		m.vncProc = vnc
+		// Wait briefly for x11vnc to bind its localhost TCP port.
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		deadline := time.Now().Add(2500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if c, derr := net.DialTimeout("tcp", addr, 150*time.Millisecond); derr == nil {
+				_ = c.Close()
+				break
+			}
+			time.Sleep(60 * time.Millisecond)
+		}
+	}
+	m.vncClients++
+	return nil
+}
+
+func (m *Manager) releaseVNC() {
+	m.vncMu.Lock()
+	defer m.vncMu.Unlock()
+	if m.vncClients > 0 {
+		m.vncClients--
+	}
+	if m.vncClients == 0 && m.vncProc.alive() {
+		if m.vncIdleTimer != nil {
+			m.vncIdleTimer.Stop()
+		}
+		m.vncIdleTimer = time.AfterFunc(45*time.Second, func() {
+			m.vncMu.Lock()
+			if m.vncClients == 0 && m.vncProc.alive() {
+				p := m.vncProc
+				m.vncProc = nil
+				m.vncMu.Unlock()
+				p.stop(1500 * time.Millisecond)
+				return
+			}
+			m.vncMu.Unlock()
+		})
+	}
+}
+
+func (m *Manager) stopVNC() {
+	m.vncMu.Lock()
+	if m.vncIdleTimer != nil {
+		m.vncIdleTimer.Stop()
+		m.vncIdleTimer = nil
+	}
+	p := m.vncProc
+	m.vncProc = nil
+	m.vncClients = 0
+	m.vncMu.Unlock()
+	if p != nil {
+		p.stop(1500 * time.Millisecond)
+	}
+}
+
 // HandleWebsockify bridges an authenticated browser WebSocket to the localhost x11vnc port.
 func (m *Manager) HandleWebsockify(w http.ResponseWriter, r *http.Request) {
 	st := m.Status()
@@ -560,6 +635,12 @@ func (m *Manager) HandleWebsockify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "desktop mode not active", http.StatusServiceUnavailable)
 		return
 	}
+	if err := m.ensureVNC(st.Display, st.VNCPort); err != nil {
+		http.Error(w, "vnc backend unavailable: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer m.releaseVNC()
+
 	tcpConn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", st.VNCPort), 3*time.Second)
 	if err != nil {
 		http.Error(w, "vnc backend unavailable", http.StatusBadGateway)
@@ -625,6 +706,7 @@ func (m *Manager) Stop() {
 
 func (m *Manager) stopLocked() {
 	defer m.removeRuntimeLocked() // after every session process is gone
+	m.stopVNC()
 	if m.xdo != nil {
 		m.xdo.close()
 		m.xdo = nil

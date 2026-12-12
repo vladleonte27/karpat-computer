@@ -1,0 +1,10 @@
+{
+  "name": "karpat-computer",
+  "version": "0.5.0",
+  "description": "Native Karpat Agent Computer live desktop panel & MCP integration for OpenCode Desktop",
+  "type": "module",
+  "exports": {
+    ".": "./server.js",
+    "./gui-experimental": "./gui-experimental.cjs"
+  }
+}

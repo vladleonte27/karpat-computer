@@ -221,19 +221,31 @@ func (s *Server) extractToken(r *http.Request) string {
 	if c, err := r.Cookie("kc_viewer_session"); err == nil && c.Value != "" {
 		return c.Value
 	}
+	if r.URL.Path == "/stream" || r.URL.Path == "/frame.jpg" || r.URL.Path == "/events" || r.URL.Path == "/vnc" {
+		if q := strings.TrimSpace(r.URL.Query().Get("t")); q != "" {
+			return q
+		}
+	}
 	return ""
 }
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		// Allow embedding in local AI harness apps (OpenCode Desktop, VS Code, Electron) on loopback.
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:* file: app: opencode: vscode-webview:;")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		if !s.checkToken(s.extractToken(r)) {
 			// Allow one-step browser handoff via /view?t=<token> -> sets HttpOnly cookie and strips token from URL!
 			if r.URL.Path == "/view" {
 				if q := r.URL.Query().Get("t"); s.checkToken(q) {
 					s.setSessionCookie(w, r, q)
+					if r.URL.Query().Get("embed") == "1" {
+						// In embedded harness iframes (e.g. OpenCode Desktop), render directly so
+						// viewer.html can hold the token in memory even if third-party cookies are blocked.
+						next(w, r)
+						return
+					}
 					http.Redirect(w, r, "/view", http.StatusFound)
 					return
 				}

@@ -1,0 +1,11 @@
+{
+  "name": "karpat-computer",
+  "version": "0.5.0",
+  "description": "Karpat Agent Computer — Full Linux desktop & fast Streamable HTTP MCP with native OpenCode Desktop embedded panel",
+  "repository": "https://github.com/vladleonte27/karpat-computer",
+  "type": "module",
+  "exports": {
+    ".": "./internal/connect/opencode_plugin/server.js",
+    "./gui-experimental": "./internal/connect/opencode_plugin/gui-experimental.cjs"
+  }
+}

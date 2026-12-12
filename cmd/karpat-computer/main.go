@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"karpat.cloud/karpat-computer/internal/cdp"
+	"karpat.cloud/karpat-computer/internal/connect"
 	"karpat.cloud/karpat-computer/internal/daemon"
 	"karpat.cloud/karpat-computer/internal/desktop"
 )
@@ -30,6 +31,8 @@ func main() {
 	switch os.Args[1] {
 	case "serve":
 		runServe(os.Args[2:])
+	case "connect":
+		runConnect(os.Args[2:])
 	case "mcp":
 		runMCPBridge(os.Args[2:])
 	case "-h", "--help", "help":
@@ -40,11 +43,15 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Print(`karpat-computer (kc) — Ultra-lightweight Ghost-style AI Agent Computer
+	fmt.Print(`karpat-computer (kc) — Ultra-lightweight Full Linux AI Agent Computer
 
 Server mode (runs on your KarpatCloud VPS):
   karpat-computer serve [--listen 127.0.0.1:7700] [--token-file /etc/karpat-computer/token]
                         [--profile /var/lib/karpat-computer/profile] [--allow-exec]
+
+1-Command Harness Connector (MCP + SKILL.md + native OpenCode Desktop panel):
+  karpat-computer connect [all|opencode|claude|codex|cursor|gemini]
+                          [--ssh root@<VPS_IP>] [--url http://127.0.0.1:7700] [--token <TOKEN>]
 
 MCP stdio bridge (drop into Claude Code, Cursor, OpenCode, Codex, Gemini CLI):
   karpat-computer mcp [--url http://127.0.0.1:7700] [--token <token>]
@@ -362,6 +369,61 @@ func runCLI(rawArgs []string) {
 	}
 	fmt.Println(out.Out)
 	if !out.OK {
+		os.Exit(1)
+	}
+}
+
+func runConnect(args []string) {
+	target := "all"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		target = args[0]
+		args = args[1:]
+	}
+	fs := flag.NewFlagSet("connect", flag.ExitOnError)
+	url := fs.String("url", envOr("KC_URL", "http://127.0.0.1:7700"), "Karpat Computer daemon URL")
+	token := fs.String("token", os.Getenv("KC_TOKEN"), "256-bit Bearer token")
+	tokenFile := fs.String("token-file", os.Getenv("KC_TOKEN_FILE"), "Path to bearer token file")
+	sshHost := fs.String("ssh", "", "Optional SSH host (reads /etc/karpat-computer/token and installs persistent tunnel)")
+	noReload := fs.Bool("no-reload", false, "Skip live opencode reload")
+	noVerify := fs.Bool("no-verify", false, "Skip live /healthz verification")
+	noTunnel := fs.Bool("no-tunnel", false, "Skip installing persistent SSH tunnel when --ssh is used")
+	_ = fs.Parse(args)
+
+	tok := strings.TrimSpace(*token)
+	if tok == "" && *tokenFile != "" {
+		if b, err := os.ReadFile(*tokenFile); err == nil {
+			tok = strings.TrimSpace(string(b))
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	results, err := connect.Run(ctx, target, connect.Options{
+		URL:        *url,
+		Token:      tok,
+		SSHHost:    *sshHost,
+		SkipReload: *noReload,
+		SkipVerify: *noVerify,
+		SkipTunnel: *noTunnel,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "connect error: %v\n", err)
+		os.Exit(1)
+	}
+	failed := false
+	for _, r := range results {
+		if r.OK {
+			fmt.Printf("✓ %-14s %s\n", r.Harness, r.Summary)
+		} else {
+			failed = true
+			msg := r.Summary
+			if msg == "" && r.Err != nil {
+				msg = r.Err.Error()
+			}
+			fmt.Printf("✗ %-14s %s\n", r.Harness, msg)
+		}
+	}
+	if failed {
 		os.Exit(1)
 	}
 }

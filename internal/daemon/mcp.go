@@ -394,9 +394,25 @@ func MCPTools() []map[string]any {
 	}
 }
 
-// handleMCP implements Streamable HTTP MCP (JSON-RPC 2.0) directly inside the Go binary.
+// Cached MCP tools list for sub-millisecond tools/list handshakes across harnesses.
+var cachedMCPTools = MCPTools()
+
+// handleMCP implements Streamable HTTP MCP (JSON-RPC 2.0, 2024-11-05 & 2025-03-26) directly inside the Go binary.
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
+	w.Header().Set("Cache-Control", "no-store")
+	switch r.Method {
+	case http.MethodDelete:
+		w.WriteHeader(http.StatusNoContent)
+		return
+	case http.MethodGet:
+		// Streamable HTTP clients probe GET /mcp for optional server-initiated SSE.
+		// Returning 405 immediately prevents clients from hanging on a keepalive probe.
+		w.Header().Set("Allow", "POST, DELETE")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	case http.MethodPost:
+		// proceed below
+	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "POST required"})
 		return
 	}
@@ -409,24 +425,35 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Cache-Control", "no-store")
+	if sid := r.Header.Get("Mcp-Session-Id"); sid != "" {
+		w.Header().Set("Mcp-Session-Id", sid)
+	}
 	switch req.Method {
 	case "initialize":
+		var initParams struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &initParams)
+		proto := initParams.ProtocolVersion
+		if proto == "" {
+			proto = "2025-03-26"
+		}
+		w.Header().Set("Mcp-Session-Id", s.cfg.SessionName+"-"+s.cfg.ProfileName)
 		writeJSON(w, http.StatusOK, mcpResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"protocolVersion": "2024-11-05",
+				"protocolVersion": proto,
 				"capabilities": map[string]any{
-					"tools": map[string]any{},
+					"tools": map[string]any{"listChanged": false},
 				},
 				"serverInfo": map[string]any{
 					"name":    "karpat-computer",
-					"version": "2.0.0",
+					"version": "0.5.0",
 				},
 			},
 		})
-	case "notifications/initialized":
+	case "notifications/initialized", "notifications/cancelled":
 		w.WriteHeader(http.StatusAccepted)
 	case "ping":
 		writeJSON(w, http.StatusOK, mcpResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}})
@@ -434,7 +461,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, mcpResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  map[string]any{"tools": MCPTools()},
+			Result:  map[string]any{"tools": cachedMCPTools},
 		})
 	case "tools/call":
 		var p struct {

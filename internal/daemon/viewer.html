@@ -200,22 +200,72 @@
   .rec-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); flex-shrink: 0; }
   body:not(.desktop-mode) .desk-only { display: none; }
 
-  /* Desktop Mode: the computer is the app. 42px bar, no URL pill (Chrome on the
-     desktop has its own), the dock sits in the bar, the screen gets the rest. */
+  /* Desktop Mode: seamless dark hardware frame — eliminates double white/gray bezels
+     around the Linux VM so the live desktop feels like native glass (~97% viewport). */
   .bar-dock { display: none; flex: 1; justify-content: center; min-width: 0; }
-  body.desktop-mode header { height: 42px; padding: 0 10px; gap: 10px; }
+  body.desktop-mode {
+    --canvas: #0b0d11;
+    --surface: #13161c;
+    --subtle: #1b1f27;
+    --hover: #232833;
+    --border: rgba(255, 255, 255, 0.085);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --ink: #eef0f4;
+    --ink-2: #a0a6b3;
+    --ink-3: #6c7280;
+    --green-soft: rgba(22, 163, 74, 0.16);
+    --red-soft: rgba(220, 38, 38, 0.16);
+    --amber-bg: rgba(245, 158, 11, 0.14);
+    --amber-ink: #fcd34d;
+    --amber-border: rgba(245, 158, 11, 0.28);
+    background: var(--canvas);
+    color: var(--ink);
+  }
+  body.desktop-mode header {
+    height: 38px; padding: 0 10px; gap: 8px;
+    background: var(--surface); border-bottom: 1px solid var(--border);
+  }
   body.desktop-mode .bar-center { display: none; }
   body.desktop-mode .bar-dock { display: flex; }
-  body.desktop-mode .bar-right .btn.icon-only { width: 28px; height: 28px; }
-  body.desktop-mode .bar-right .btn.sm { height: 28px; }
-  body.desktop-mode #stage { padding: 8px 10px; gap: 0; }
-  body.desktop-mode #frameShell { border-radius: 9px; box-shadow: 0 12px 32px -14px rgba(15,17,21,0.22); }
-  .bar-dock .dock {
-    padding: 2px 3px; gap: 1px; background: var(--subtle); border-color: transparent;
+  body.desktop-mode .bar-right .btn.icon-only { width: 26px; height: 26px; border-radius: 7px; }
+  body.desktop-mode .bar-right .btn.sm { height: 26px; padding: 0 9px; font-size: 11.5px; }
+  body.desktop-mode .btn { background: var(--subtle); border-color: var(--border); color: var(--ink); }
+  body.desktop-mode .btn:hover { background: var(--hover); border-color: var(--border-strong); }
+  body.desktop-mode .btn.solid { background: #eef0f4; border-color: #eef0f4; color: #0e1015; }
+  body.desktop-mode .btn.solid:hover { background: #ffffff; }
+  body.desktop-mode .icon-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
+  body.desktop-mode #stage { padding: 3px 4px 4px; gap: 0; background: var(--canvas); }
+  body.desktop-mode #frameShell {
+    border-radius: 7px; border-color: rgba(255,255,255,0.09);
+    box-shadow: 0 14px 40px -16px rgba(0,0,0,0.65);
+  }
+  body.desktop-mode .bar-dock .dock {
+    padding: 2px 3px; gap: 1px; background: rgba(255,255,255,0.045); border: 1px solid var(--border);
     box-shadow: none; backdrop-filter: none; max-width: 100%; overflow-x: auto; scrollbar-width: none;
   }
-  .bar-dock .dock-btn { height: 28px; padding: 0 10px; font-size: 12px; white-space: nowrap; }
-  .bar-dock .dock-btn:hover { background: var(--surface); }
+  body.desktop-mode .bar-dock .dock-btn { height: 24px; padding: 0 9px; font-size: 11.5px; white-space: nowrap; color: var(--ink); }
+  body.desktop-mode .bar-dock .dock-btn:hover { background: rgba(255,255,255,0.09); }
+  body.desktop-mode .send-btn { background: #eef0f4; color: #0e1015; }
+  body.desktop-mode .send-btn:hover { background: #ffffff; }
+  body.desktop-mode .slider { background: #2c3240; }
+  body.desktop-mode .switch input:checked + .slider { background: #22c55e; }
+  body.desktop-mode #dropOverlay { background: rgba(15,17,22,0.88); color: #eef0f4; border-color: rgba(255,255,255,0.28); }
+  body.desktop-mode #toast { background: #eef0f4; color: #0e1015; }
+  body.desktop-mode .act { border-bottom-color: rgba(255,255,255,0.06); }
+
+  /* Embedded inside OpenCode Desktop / IDE side panel (?embed=1) */
+  body.embed-mode header { height: 34px; padding: 0 8px; gap: 6px; }
+  body.embed-mode .brand span:not(.dot):not(.meta-chip) { display: none; }
+  body.embed-mode #stage { padding: 0; }
+  body.embed-mode #frameShell { border-radius: 0; border: none; box-shadow: none; }
+  body.embed-mode #connectBtn { display: none; }
+
+  .code-copy {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px;
+    background: var(--subtle); border: 1px solid var(--border); font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--ink); overflow-x: auto; white-space: nowrap;
+  }
+  .code-copy code { flex: 1; overflow-x: auto; scrollbar-width: none; }
 
   /* Right Inspector Drawer (Apple Settings / Grok Settings flat light style) */
   aside {
@@ -405,6 +455,10 @@
   <div class="bar-dock" id="dockSlot"></div>
 
   <div class="bar-right">
+    <button class="btn sm" id="connectBtn" title="Connect OpenCode, Claude Code, Codex, Cursor, or Gemini CLI in 1 command">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M6.5 9.5l3-3M5 7L3.5 8.5a2.8 2.8 0 0 0 4 4L9 11M11 9l1.5-1.5a2.8 2.8 0 0 0-4-4L7 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      <span>Connect</span>
+    </button>
     <button class="btn icon-only" id="pauseBtn" title="Pause agent (you can always click/type directly anytime)" aria-label="Pause agent">
       <svg id="pauseIcon" width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="4" y="3" width="2.6" height="10" rx="1" fill="currentColor"/><rect x="9.4" y="3" width="2.6" height="10" rx="1" fill="currentColor"/></svg>
     </button>
@@ -602,6 +656,30 @@
   </aside>
 </main>
 
+<!-- Connect Harness Modal -->
+<div id="connectModal" class="modal-bg">
+  <div class="modal">
+    <div class="row-top">
+      <h3>Connect to any AI harness</h3>
+      <button class="icon-btn" id="connCloseBtn" aria-label="Close">×</button>
+    </div>
+    <div class="row-sub">One command wires MCP, skills, and the native embedded panel (OpenCode Desktop) with zero manual JSON editing.</div>
+    <div class="seg" id="connTabs">
+      <button class="active" data-h="all">All</button>
+      <button data-h="opencode">OpenCode</button>
+      <button data-h="claude">Claude</button>
+      <button data-h="codex">Codex</button>
+      <button data-h="cursor">Cursor</button>
+      <button data-h="gemini">Gemini</button>
+    </div>
+    <div class="code-copy">
+      <code id="connCmd">karpat-computer connect all --url http://127.0.0.1:7700</code>
+      <button class="btn sm solid" id="connCopyBtn">Copy</button>
+    </div>
+    <div id="connHint" class="row-sub">Auto-detects OpenCode, Claude Code, Codex, Cursor, and Gemini CLI and connects every installed harness in &lt;1s.</div>
+  </div>
+</div>
+
 <!-- Save Skill Modal -->
 <div id="saveSkillModal" class="modal-bg">
   <div class="modal">
@@ -658,6 +736,18 @@ const urlInput = $('urlInput'), screenImg = $('screen'), frameShell = $('frameSh
 const wrap = $('wrap'), ptr = $('ptr'), hl = $('hl'), logEl = $('log');
 const approvalBanner = $('approvalBanner'), stopBanner = $('stopBanner'), drawer = $('drawer');
 
+const _qp = new URLSearchParams(location.search);
+const embedMode = _qp.get('embed') === '1' || window.self !== window.top;
+const embedToken = _qp.get('t') || '';
+if (embedMode) document.body.classList.add('embed-mode');
+if (embedToken && history.replaceState) {
+  history.replaceState({}, '', embedMode ? '/view?embed=1' : '/view');
+}
+function withTok(url) {
+  if (!embedToken) return url;
+  return url + (url.includes('?') ? '&' : '?') + 't=' + encodeURIComponent(embedToken);
+}
+
 let humanHeld = false, teaching = false, vw = 1280, vh = 800;
 let currentPendingApproval = null, libCategory = 'all', cachedSkills = [];
 let pendingSteerImage = null; // { filename, mime, data_b64, previewUrl }
@@ -672,6 +762,7 @@ function toast(msg) {
 }
 async function api(path, method='GET', body=null) {
   const opts = { method, headers: {} };
+  if (embedToken) opts.headers['X-Karpat-Token'] = embedToken;
   if (body !== null) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   const r = await fetch(path, opts);
   return r.json();
@@ -683,11 +774,11 @@ function connectStream() {
     liveDot.classList.add('live');
     if (screenImg.src.includes('/frame.jpg')) {
       screenImg.onload = () => liveDot.classList.add('live');
-      screenImg.src = '/stream?r=' + Date.now();
+      screenImg.src = withTok('/stream?r=' + Date.now());
     }
   };
   screenImg.onerror = () => { liveDot.classList.remove('live'); setTimeout(connectStream, 1500); };
-  screenImg.src = '/frame.jpg?r=' + Date.now();
+  screenImg.src = withTok('/frame.jpg?r=' + Date.now());
 }
 connectStream();
 
@@ -835,7 +926,7 @@ async function pollState() {
 pollState();
 setInterval(pollState, 2500);
 
-const es = new EventSource('/events');
+const es = new EventSource(withTok('/events'));
 es.onmessage = e => {
   try {
     const a = JSON.parse(e.data);
@@ -1051,9 +1142,11 @@ async function pumpInput() {
     while (inputQ.length) {
       const batch = inputQ.splice(0, 64);
       try {
+        const hdrs = { 'Content-Type': 'application/json' };
+        if (embedToken) hdrs['X-Karpat-Token'] = embedToken;
         await fetch('/input', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: hdrs,
           body: JSON.stringify(batch.length === 1 ? batch[0] : batch),
         });
       } catch {}
@@ -1378,6 +1471,35 @@ $('vaultForm').onsubmit = async e => {
   toast('Saved to encrypted vault');
 };
 window.delVault = async id => { await api('/vault/' + encodeURIComponent(id), 'DELETE'); loadVault(); };
+
+// Connect Harness Modal
+const connHints = {
+  all: 'Auto-detects OpenCode, Claude Code, Codex, Cursor, and Gemini CLI and wires every installed harness in <1s.',
+  opencode: 'Wires OpenCode MCP, installs SKILL.md, embeds the live Karpat Computer side panel inside OpenCode Desktop, and reloads live.',
+  claude: 'Adds karpat-computer HTTP MCP to Claude Code and installs ~/.claude/skills/karpat-computer/SKILL.md.',
+  codex: 'Adds [mcp_servers.karpat-computer] to ~/.codex/config.toml and installs the skill.',
+  cursor: 'Adds karpat-computer to ~/.cursor/mcp.json and installs the skill.',
+  gemini: 'Adds karpat-computer to ~/.gemini/settings.json and installs the skill.',
+};
+function setConnTab(h) {
+  const base = location.origin;
+  $('connCmd').textContent = `karpat-computer connect ${h} --url ${base} --token <TOKEN>`;
+  $('connHint').textContent = connHints[h] || '';
+}
+$('connectBtn').onclick = () => { setConnTab('all'); $('connectModal').classList.add('open'); };
+$('connCloseBtn').onclick = () => $('connectModal').classList.remove('open');
+$('connectModal').onclick = e => { if (e.target === $('connectModal')) $('connectModal').classList.remove('open'); };
+document.querySelectorAll('#connTabs button').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('#connTabs button').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    setConnTab(b.dataset.h);
+  };
+});
+$('connCopyBtn').onclick = () => {
+  navigator.clipboard && navigator.clipboard.writeText($('connCmd').textContent);
+  toast('Copied connect command');
+};
 </script>
 </body>
 </html>
