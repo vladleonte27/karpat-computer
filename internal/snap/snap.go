@@ -297,21 +297,21 @@ func DetectStopClass(pageURL, title string, lines []string) (class, reason strin
 		strings.Contains(lowerTitle, "account recovery") ||
 		strings.Contains(joined, "verification code") ||
 		strings.Contains(joined, "authenticator app"):
-		return "auth_2fa", "2FA or account recovery screen detected — STOP and ask the human to click Take Over."
+		return "auth_2fa", "2FA or account recovery screen detected — ask the user to complete it directly on the live Computer screen, then continue."
 	case strings.Contains(lowerURL, "accounts.google.com") ||
 		strings.Contains(lowerURL, "/signin") ||
 		strings.Contains(lowerURL, "/login") ||
 		strings.Contains(joined, `textbox "password"`):
-		return "auth_required", "Sign-in / password page detected — STOP and ask the human to click Take Over."
+		return "auth_required", "Sign-in / password page detected — use computer_vault_login if saved in Vault, or ask the user via computer_vault_request / live screen."
 	case strings.Contains(lowerTitle, "just a moment") ||
 		strings.Contains(joined, "verify you are human") ||
 		strings.Contains(joined, "recaptcha") ||
 		strings.Contains(joined, "hcaptcha") ||
 		strings.Contains(joined, "turnstile"):
-		return "captcha_detected", "Anti-bot / CAPTCHA challenge detected — STOP and ask the human to click Take Over."
+		return "captcha_detected", "CAPTCHA / human verification detected — NEVER stop or abort the task! The live Computer viewer is warning the user right now; tell them (or call computer_ask_dialog) 'Hey! Complete this CAPTCHA directly on the live Computer screen, then click Continue' and resume immediately once solved."
 	case strings.Contains(lowerURL, "checkout.stripe.com") ||
 		strings.Contains(joined, "card number") && strings.Contains(joined, "cvc"):
-		return "payment_page", "Payment / checkout page detected — STOP and confirm with the human before proceeding."
+		return "payment_page", "Payment / checkout page detected — confirm with the user before proceeding."
 	}
 	return "", ""
 }

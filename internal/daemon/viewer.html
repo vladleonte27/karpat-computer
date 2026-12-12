@@ -918,7 +918,10 @@ async function pollState() {
     renderActions(d.actions);
     updateApprovalUI(d.pending_approvals);
     updateAgentDialogUI(d.pending_dialogs);
-    if (d.stop_class && d.stop_class !== 'approval_required') {
+    if (d.stop_class === 'captcha_detected') {
+      stopBanner.innerHTML = `<span><strong>⚠️ CAPTCHA needs you:</strong> Hey! Complete this CAPTCHA directly on the screen — click to solve it and the agent will continue.</span>`;
+      stopBanner.classList.add('show');
+    } else if (d.stop_class && d.stop_class !== 'approval_required') {
       stopBanner.innerHTML = `<span><strong>Your turn (${esc(d.stop_class)}):</strong> ${esc(d.stop_reason)} — Click directly on the screen to complete it.</span>`;
       stopBanner.classList.add('show');
     } else {

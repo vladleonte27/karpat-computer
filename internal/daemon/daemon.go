@@ -192,6 +192,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	srv.routines = sched
 	srv.routines.Start()
+	if disp := srv.effectiveDisplay(); disp != "" {
+		srv.jobs.SetDisplay(disp)
+	}
 	return srv, nil
 }
 
@@ -683,18 +686,29 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 		s.logMu.RLock()
 		u, t, sc := s.lastURL, s.lastTitle, s.lastStopCls
 		s.logMu.RUnlock()
+		cdpPort, chromePID, downloadsDir := 0, 0, ""
+		if s.browser != nil {
+			cdpPort = s.browser.CDPPort()
+			chromePID = s.browser.ChromePID()
+			downloadsDir = s.browser.DownloadsDir()
+		}
+		disp := s.effectiveDisplay()
 		return CmdResponse{
 			OK:  true,
-			Out: fmt.Sprintf("session=%s held=%v url=%s rss_mb=%d", s.cfg.SessionName, held, u, currentRSSMB()),
+			Out: fmt.Sprintf("session=%s held=%v url=%s rss_mb=%d display=%s cdp_port=%d chrome_pid=%d downloads=%s", s.cfg.SessionName, held, u, currentRSSMB(), disp, cdpPort, chromePID, downloadsDir),
 			Data: map[string]any{
-				"session":    s.cfg.SessionName,
-				"held":       held,
-				"held_by":    who,
-				"held_since": since,
-				"url":        u,
-				"title":      t,
-				"stop_class": sc,
-				"rss_mb":     currentRSSMB(),
+				"session":       s.cfg.SessionName,
+				"held":          held,
+				"held_by":       who,
+				"held_since":    since,
+				"url":           u,
+				"title":         t,
+				"stop_class":    sc,
+				"rss_mb":        currentRSSMB(),
+				"display":       disp,
+				"cdp_port":      cdpPort,
+				"chrome_pid":    chromePID,
+				"downloads_dir": downloadsDir,
 			},
 		}
 	case "takeover":
@@ -848,6 +862,7 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 			if reason != "" {
 				out += " — " + reason
 			}
+			s.recordAction("swarm.cmd", fmt.Sprintf("swarm %s dry_run %s -> %s", name, subCmd, gate), nil, "", "", "", "")
 			return CmdResponse{
 				OK:  true,
 				Out: out,
@@ -861,6 +876,7 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 			}
 		}
 		if resp, blocked := s.approvalGate(ctx, subCmd, "", target, s.cfg.HoldWait); blocked {
+			s.recordAction("swarm.cmd", fmt.Sprintf("swarm %s %s blocked by policy", name, subCmd), nil, "", "", "approval_required", "")
 			return resp
 		}
 		if o, ok := opts["opts"]; ok && o != nil {
@@ -872,6 +888,7 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 			if strings.Contains(err.Error(), "is not running") {
 				code = "not_found"
 			}
+			s.recordAction("swarm.cmd", fmt.Sprintf("swarm %s %s error: %v", name, subCmd, err), nil, "", "", "", "")
 			return CmdResponse{
 				OK:  false,
 				Out: "error: " + err.Error(),
@@ -886,6 +903,10 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 		okVal, _ := resMap["ok"].(bool)
 		outStr, _ := resMap["out"].(string)
 		dataMap, _ := resMap["data"].(map[string]any)
+		s.recordAction("swarm.cmd", fmt.Sprintf("swarm %s %s (ok=%v)", name, subCmd, okVal), nil, "", "", "", "")
+		if okVal && strings.TrimSpace(outStr) == "" {
+			outStr = "(ok, no output)"
+		}
 		return CmdResponse{OK: okVal, Out: fmt.Sprintf("[%s] %s", name, outStr), Data: dataMap}
 	}
 
@@ -1325,8 +1346,8 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		if err != nil {
 			return CmdResponse{OK: false, Out: "error: " + err.Error()}
 		}
-		s.recordAction("routine.create", fmt.Sprintf("created routine %q (%s)", rt.Name, rt.Schedule), nil, "", "", "", "")
-		return CmdResponse{OK: true, Out: fmt.Sprintf("created routine %s (%q, %s)", rt.ID, rt.Name, rt.Schedule), Data: map[string]any{"routine": rt}}
+		s.recordAction("routine.create", fmt.Sprintf("created routine %s (%q, %s)", rt.ID, rt.Name, rt.Schedule), nil, "", "", "", "")
+		return CmdResponse{OK: true, Out: fmt.Sprintf("created routine id=%s (%q, %s)", rt.ID, rt.Name, rt.Schedule), Data: map[string]any{"id": rt.ID, "routine": rt}}
 	case "routine_toggle":
 		if len(args) == 0 {
 			return CmdResponse{OK: false, Out: "error: routine_toggle requires <id>"}
@@ -1334,7 +1355,17 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		en, _ := opts["enabled"].(bool)
 		rt, err := s.routines.Toggle(args[0], en)
 		if err != nil {
-			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+			return CmdResponse{
+				OK:  false,
+				Out: "error: " + err.Error(),
+				Data: map[string]any{
+					"structured_error": true,
+					"code":             "not_found",
+					"found":            false,
+					"routine_id":       args[0],
+					"error":            err.Error(),
+				},
+			}
 		}
 		return CmdResponse{OK: true, Out: fmt.Sprintf("routine %s enabled=%v", rt.ID, rt.Enabled), Data: map[string]any{"routine": rt}}
 	case "routine_delete":
@@ -1342,7 +1373,17 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 			return CmdResponse{OK: false, Out: "error: routine_delete requires <id>"}
 		}
 		if err := s.routines.Delete(args[0]); err != nil {
-			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+			return CmdResponse{
+				OK:  false,
+				Out: "error: " + err.Error(),
+				Data: map[string]any{
+					"structured_error": true,
+					"code":             "not_found",
+					"found":            false,
+					"routine_id":       args[0],
+					"error":            err.Error(),
+				},
+			}
 		}
 		return CmdResponse{OK: true, Out: "deleted routine " + args[0]}
 	case "routine_run_now":
@@ -1457,7 +1498,9 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		}
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "URL: %s\nTitle: %s\n", u, t)
-		if res.StopClass != "" {
+		if res.StopClass == "captcha_detected" {
+			fmt.Fprintf(&sb, "CAPTCHA_WARNING [captcha_detected]: %s\n", res.StopReason)
+		} else if res.StopClass != "" {
 			fmt.Fprintf(&sb, "STOP [%s]: %s\n", res.StopClass, res.StopReason)
 		}
 		if len(res.Lines) == 0 {
@@ -1818,7 +1861,9 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 
 func outcomeToResp(out cdp.ActionOutcome) CmdResponse {
 	msg := out.Summary
-	if out.StopClass != "" {
+	if out.StopClass == "captcha_detected" {
+		msg += fmt.Sprintf("\nCAPTCHA_WARNING [captcha_detected]: %s", out.StopReason)
+	} else if out.StopClass != "" {
 		msg += fmt.Sprintf("\nSTOP [%s]: %s", out.StopClass, out.StopReason)
 	}
 	data := map[string]any{
@@ -1873,6 +1918,9 @@ func (s *Server) runShellExec(ctx context.Context, args []string, opts map[strin
 	c := exec.CommandContext(execCtx, "/bin/sh", "-c", command)
 	if workdir != "" {
 		c.Dir = workdir
+	}
+	if disp := s.effectiveDisplay(); disp != "" {
+		c.Env = setEnvVar(os.Environ(), "DISPLAY", disp)
 	}
 	out, err := c.CombinedOutput()
 	text := string(out)
@@ -2202,6 +2250,32 @@ func currentRSSMB() int {
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
 	return int(ms.Sys / (1024 * 1024))
+}
+
+func (s *Server) effectiveDisplay() string {
+	if s.desktop != nil {
+		if d := strings.TrimSpace(s.desktop.DisplayEnv()); d != "" {
+			return d
+		}
+	}
+	if s.browser != nil {
+		if d := strings.TrimSpace(s.browser.Display()); d != "" {
+			return d
+		}
+	}
+	return strings.TrimSpace(os.Getenv("DISPLAY"))
+}
+
+func setEnvVar(env []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, prefix+val)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

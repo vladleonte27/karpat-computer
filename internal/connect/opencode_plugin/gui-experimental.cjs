@@ -237,12 +237,57 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
     }, 2000);
   }
 
+  // Floating live CAPTCHA viewer warning banner (never blocks clicking the screen; auto-clears once solved)
+  const captchaBanner = document.createElement("div");
+  captchaBanner.style.cssText =
+    "position:absolute;top:44px;left:50%;transform:translateX(-50%);z-index:19;max-width:calc(100% - 24px);" +
+    "display:none;align-items:center;gap:8px;padding:7px 12px;border-radius:10px;" +
+    "background:rgba(44,28,6,0.94);border:1px solid rgba(245,158,11,0.72);backdrop-filter:blur(10px);" +
+    "color:#fef3c7;font:600 11.5px/1.3 -apple-system,Inter,sans-serif;pointer-events:none;" +
+    "box-shadow:0 10px 28px rgba(0,0,0,0.55);";
+  const captchaDot = document.createElement("span");
+  captchaDot.style.cssText =
+    "width:8px;height:8px;border-radius:50%;background:#f59e0b;flex-shrink:0;animation:kcPulseDot 1.1s ease-in-out infinite;";
+  const captchaText = document.createElement("span");
+  captchaText.textContent = "Hey! Complete this CAPTCHA directly on the screen — click to solve it";
+  const captchaClose = document.createElement("button");
+  captchaClose.type = "button";
+  captchaClose.textContent = "×";
+  captchaClose.title = "Dismiss warning";
+  captchaClose.style.cssText =
+    "margin-left:4px;border:none;background:transparent;color:#fcd34d;font:700 14px/1 sans-serif;cursor:pointer;pointer-events:auto;padding:0 2px;";
+  let captchaDismissed = false;
+  let captchaActive = false;
+  captchaClose.onclick = function () {
+    captchaDismissed = true;
+    captchaBanner.style.display = "none";
+  };
+  captchaBanner.appendChild(captchaDot);
+  captchaBanner.appendChild(captchaText);
+  captchaBanner.appendChild(captchaClose);
+
+  function setCaptchaWarning(active) {
+    if (!active) {
+      captchaActive = false;
+      captchaDismissed = false;
+      captchaBanner.style.display = "none";
+      if (!teaching) wrap.style.outline = "none";
+      return;
+    }
+    captchaActive = true;
+    if (!captchaDismissed) {
+      captchaBanner.style.display = "inline-flex";
+    }
+    if (!teaching) wrap.style.outline = "2px solid rgba(245,158,11,0.85)";
+  }
+
   wrap.appendChild(img);
   wrap.appendChild(visLayer);
   wrap.appendChild(dropOv);
   stage.appendChild(wrap);
   root.appendChild(stage);
   root.appendChild(topHud);
+  root.appendChild(captchaBanner);
   root.appendChild(hudPill);
   root.appendChild(bar);
   root.appendChild(toastEl);
@@ -352,6 +397,13 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
       color = "#10b981"; tag = "Running";
     } else if (cmd.indexOf("swarm.") === 0) {
       color = "#ec4899"; tag = "Swarm";
+    }
+
+    // Update live CAPTCHA warning banner immediately on SSE events
+    if (ev.stop_class === "captcha_detected") {
+      setCaptchaWarning(true);
+    } else if (ev.stop_class === "" && (cmd === "observe" || cmd === "snapshot" || cmd === "open" || cmd === "click")) {
+      setCaptchaWarning(false);
     }
 
     // Update top-left status dot + floating HUD pill
@@ -471,7 +523,10 @@ function createNativeComputerView(baseURL, token, onCloseOptional) {
       teachBtn.innerHTML = teaching
         ? '<span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span><span>Stop</span>'
         : '<span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span><span>Teach</span>';
-      wrap.style.outline = teaching ? "2px solid rgba(239,68,68,0.75)" : "none";
+      setCaptchaWarning(d.stop_class === "captcha_detected");
+      wrap.style.outline = teaching
+        ? "2px solid rgba(239,68,68,0.75)"
+        : (captchaActive ? "2px solid rgba(245,158,11,0.85)" : "none");
       pauseBtn.innerHTML = humanHeld
         ? '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M5 3.5l8 4.5-8 4.5V3.5z" fill="#4ade80"/></svg><span style="color:#4ade80">Resume</span>'
         : '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><rect x="4" y="3" width="2.5" height="10" rx="1" fill="currentColor"/><rect x="9.5" y="3" width="2.5" height="10" rx="1" fill="currentColor"/></svg><span>Pause</span>';

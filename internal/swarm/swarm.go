@@ -250,7 +250,15 @@ func (m *Manager) Spawn(ctx context.Context, name, mode, startURL string) (Worke
 	}
 
 	cmd := exec.Command(m.cfg.BinaryPath, args...)
-	cmd.Env = append(os.Environ(),
+	baseEnv := make([]string, 0, len(os.Environ())+5)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "DISPLAY=") {
+			continue
+		}
+		baseEnv = append(baseEnv, kv)
+	}
+	cmd.Env = append(baseEnv,
+		"DISPLAY="+disp,
 		"KC_TOKEN="+m.cfg.Token,
 		"KC_SWARM_WORKER=1",
 		"GOMEMLIMIT=32MiB",

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -175,15 +176,22 @@ func runServe(args []string) {
 		deskMgr = desktop.New(desktop.Config{Enabled: false})
 	}
 
+	preferredCDP := 9222
+	if _, pStr, err := net.SplitHostPort(*listen); err == nil {
+		if p, perr := strconv.Atoi(pStr); perr == nil && p >= 7700 && p < 7800 {
+			preferredCDP = 9222 + (p - 7700)
+		}
+	}
 	browser, err := cdp.Start(cdp.Config{
-		ChromePath:    *chromePath,
-		ProfileDir:    resolvedProfileDir,
-		Width:         *width,
-		Height:        *height,
-		NoPointer:     *noPointer,
-		DisplayEnv:    displayEnv,
-		ExtraEnv:      deskMgr.Env(),
-		BlockTracking: !*allowTracking,
+		ChromePath:       *chromePath,
+		ProfileDir:       resolvedProfileDir,
+		Width:            *width,
+		Height:           *height,
+		NoPointer:        *noPointer,
+		DisplayEnv:       displayEnv,
+		ExtraEnv:         deskMgr.Env(),
+		BlockTracking:    !*allowTracking,
+		PreferredCDPPort: preferredCDP,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "karpat-computer: failed to start browser: %v\n", err)

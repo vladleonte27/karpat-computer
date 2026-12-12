@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"os/exec"
 	"sort"
 	"strings"
@@ -82,12 +83,20 @@ type job struct {
 
 // Manager supervises long-running asynchronous VPS shell jobs without blocking the agent loop.
 type Manager struct {
-	mu   sync.Mutex
-	jobs map[string]*job
+	mu      sync.Mutex
+	jobs    map[string]*job
+	display string
 }
 
 func NewManager() *Manager {
 	return &Manager{jobs: make(map[string]*job)}
+}
+
+// SetDisplay configures the X11 DISPLAY inherited by all background jobs.
+func (m *Manager) SetDisplay(disp string) {
+	m.mu.Lock()
+	m.display = strings.TrimSpace(disp)
+	m.mu.Unlock()
 }
 
 func (m *Manager) Start(command, workdir string, timeout time.Duration) (Info, error) {
@@ -106,6 +115,19 @@ func (m *Manager) Start(command, workdir string, timeout time.Duration) (Info, e
 	c := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	if workdir != "" {
 		c.Dir = workdir
+	}
+	m.mu.Lock()
+	disp := m.display
+	m.mu.Unlock()
+	if disp != "" {
+		env := make([]string, 0, len(os.Environ())+1)
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "DISPLAY=") {
+				continue
+			}
+			env = append(env, kv)
+		}
+		c.Env = append(env, "DISPLAY="+disp)
 	}
 	// Put job in its own process group so Kill terminates child processes cleanly.
 	setProcGroup(c)

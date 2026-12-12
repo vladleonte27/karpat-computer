@@ -94,7 +94,9 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 			refCount = len(res.Refs)
 			stopCls, stopRsn = res.StopClass, res.StopReason
 			fmt.Fprintf(&sb, "URL: %s\nTitle: %s\n", u, t)
-			if stopCls != "" {
+			if stopCls == "captcha_detected" {
+				fmt.Fprintf(&sb, "CAPTCHA_WARNING [captcha_detected]: %s\n", stopRsn)
+			} else if stopCls != "" {
 				fmt.Fprintf(&sb, "STOP [%s]: %s\n", stopCls, stopRsn)
 			}
 			if mode == "refs" || mode == "both" {

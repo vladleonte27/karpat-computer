@@ -55,10 +55,12 @@ type Config struct {
 	Width         int
 	Height        int
 	NoPointer     bool
-	DisplayEnv    string   // If non-empty (Full Desktop mode), launch visible Chrome inside Xvfb display
-	ExtraEnv      []string // Extra environment for Chrome in desktop mode (D-Bus, cursor theme, ...)
-	BlockTracking bool     // Block ad pixels & analytics trackers (Ghost notrack rule)
-	LowRAM        bool     // Nano VPS profile (1 vCPU / <=2.5 GB RAM): cap renderers & V8 heap
+	DisplayEnv       string   // If non-empty (Full Desktop mode), launch visible Chrome inside Xvfb display
+	ExtraEnv         []string // Extra environment for Chrome in desktop mode (D-Bus, cursor theme, ...)
+	BlockTracking    bool     // Block ad pixels & analytics trackers (Ghost notrack rule)
+	LowRAM           bool     // Nano VPS profile (1 vCPU / <=2.5 GB RAM): cap renderers & V8 heap
+	PreferredCDPPort int      // Stable preferred DevTools port (e.g. 9222); falls back to ephemeral if busy
+	DownloadsDir     string   // Default browser download directory (defaults to ~/Downloads)
 }
 
 type rpcReq struct {
@@ -87,11 +89,13 @@ type rpcMsg struct {
 type Browser struct {
 	cfg Config
 
-	chromeBin string
-	args      []string // launch args, without the trailing start URL
-	env       []string
-	cdpPort   int
-	httpc     *http.Client
+	chromeBin    string
+	args         []string // launch args, without the trailing start URL
+	env          []string
+	cdpPort      int
+	displayEnv   string
+	downloadsDir string
+	httpc        *http.Client
 
 	procMu sync.Mutex
 	chrome *proc
@@ -288,7 +292,18 @@ func Start(cfg Config) (*Browser, error) {
 		}
 	}
 
-	port, err := pickFreePort()
+	downloadsDir := strings.TrimSpace(cfg.DownloadsDir)
+	if downloadsDir == "" {
+		if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+			downloadsDir = filepath.Join(home, "Downloads")
+		} else {
+			downloadsDir = filepath.Join(cfg.ProfileDir, "Downloads")
+		}
+	}
+	_ = os.MkdirAll(downloadsDir, 0o755)
+	_ = ensureChromeDownloadPrefs(cfg.ProfileDir, downloadsDir)
+
+	port, err := pickPort(cfg.PreferredCDPPort)
 	if err != nil {
 		return nil, err
 	}
@@ -310,17 +325,19 @@ func Start(cfg Config) (*Browser, error) {
 	}
 
 	b := &Browser{
-		cfg:       cfg,
-		chromeBin: chromeBin,
-		args:      chromeArgs(cfg, displayEnv, port, os.Geteuid() == 0),
-		env:       privateChromeEnv(cfg, displayEnv, ownRT),
-		cdpPort:   port,
-		httpc:     &http.Client{Timeout: 3 * time.Second},
-		xvfb:      ownXvfb,
-		xvfbRT:    ownRT,
-		refs:      make(map[string]snap.RefEntry),
-		frameCond: make(chan struct{}),
-		done:      make(chan struct{}),
+		cfg:          cfg,
+		chromeBin:    chromeBin,
+		args:         chromeArgs(cfg, displayEnv, port, os.Geteuid() == 0),
+		env:          privateChromeEnv(cfg, displayEnv, ownRT),
+		cdpPort:      port,
+		displayEnv:   displayEnv,
+		downloadsDir: downloadsDir,
+		httpc:        &http.Client{Timeout: 3 * time.Second},
+		xvfb:         ownXvfb,
+		xvfbRT:       ownRT,
+		refs:         make(map[string]snap.RefEntry),
+		frameCond:    make(chan struct{}),
+		done:         make(chan struct{}),
 	}
 
 	id, wsURL, err := b.launchAndWait()
@@ -345,8 +362,16 @@ func Start(cfg Config) (*Browser, error) {
 		b.Close()
 		return nil, err
 	}
+	// Configure Chrome's live download path via CDP so downloads always land in ~/Downloads with no popup.
+	_, _ = b.Call(ctx, "Browser.setDownloadBehavior", map[string]any{
+		"behavior":      "allow",
+		"downloadPath":  b.downloadsDir,
+		"eventsEnabled": true,
+	})
+	// Restore last signed-in tab(s) if Chrome booted onto about:blank after a daemon/X restart.
+	b.restoreSessionTabs(ctx)
 	go b.foregroundLoop()
-	// Capture an initial blank frame so the viewer always has something immediately.
+	// Capture an initial frame so the viewer always has something immediately.
 	_, _ = b.CaptureFrame(ctx, 65)
 	return b, nil
 }
@@ -570,6 +595,16 @@ func findChrome() string {
 		}
 	}
 	return ""
+}
+
+func pickPort(preferred int) (int, error) {
+	if preferred >= 1024 && preferred <= 65535 {
+		if ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", preferred)); err == nil {
+			_ = ln.Close()
+			return preferred, nil
+		}
+	}
+	return pickFreePort()
 }
 
 func pickFreePort() (int, error) {
@@ -991,6 +1026,7 @@ func (b *Browser) Open(ctx context.Context, targetURL string) (ActionOutcome, er
 	b.InvalidateRefs()
 	_, _ = b.CaptureFrame(ctx, 68)
 	u, t := b.PageInfo(ctx)
+	b.saveSessionTabs(ctx)
 	stopClass, stopReason := snap.DetectStopClass(u, t, nil)
 	return ActionOutcome{
 		Summary:    fmt.Sprintf("navigated to %s (%q)", u, t),
@@ -1294,6 +1330,7 @@ func (b *Browser) FillRef(ctx context.Context, target, text string, pressEnter b
 	b.InvalidateRefs()
 	_, _ = b.CaptureFrame(ctx, 68)
 	u, t := b.PageInfo(ctx)
+	b.saveSessionTabs(ctx)
 	stopClass, stopReason := snap.DetectStopClass(u, t, nil)
 	return ActionOutcome{
 		Summary:    fmt.Sprintf("filled %s (%s %q) with %d chars", target, entry.Role, entry.Name, len(text)),
@@ -1468,10 +1505,22 @@ func (b *Browser) ChromePID() int {
 	return 0
 }
 
+// CDPPort returns the active DevTools remote debugging TCP port.
+func (b *Browser) CDPPort() int { return b.cdpPort }
+
+// Display returns the X11 DISPLAY string Chrome is running on (empty if headless).
+func (b *Browser) Display() string { return b.displayEnv }
+
+// DownloadsDir returns the active browser downloads directory.
+func (b *Browser) DownloadsDir() string { return b.downloadsDir }
+
 // Close shuts Chrome down gracefully so the profile is left clean: CDP Browser.close,
 // then SIGTERM, then SIGKILL after 2s. Concurrent callers block until it is done.
 func (b *Browser) Close() {
 	b.closeOnce.Do(func() {
+		saveCtx, saveCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		b.saveSessionTabs(saveCtx)
+		saveCancel()
 		b.closed.Store(true)
 		close(b.done)
 		b.quitChrome(2 * time.Second)
@@ -1571,6 +1620,136 @@ func markCleanExit(profileDir string) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// ensureChromeDownloadPrefs seeds download.default_directory in Chrome's Default/Preferences
+// so browser downloads always land reliably in downloadsDir without save-as prompts.
+func ensureChromeDownloadPrefs(profileDir, downloadsDir string) error {
+	if profileDir == "" || downloadsDir == "" {
+		return nil
+	}
+	defDir := filepath.Join(profileDir, "Default")
+	if err := os.MkdirAll(defDir, 0o700); err != nil {
+		return err
+	}
+	path := filepath.Join(defDir, "Preferences")
+	prefs := map[string]any{}
+	if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		_ = dec.Decode(&prefs)
+		if prefs == nil {
+			prefs = map[string]any{}
+		}
+	}
+	dl, _ := prefs["download"].(map[string]any)
+	if dl == nil {
+		dl = map[string]any{}
+		prefs["download"] = dl
+	}
+	if dl["default_directory"] == downloadsDir && dl["prompt_for_download"] == false {
+		return nil
+	}
+	dl["default_directory"] = downloadsDir
+	dl["prompt_for_download"] = false
+	dl["directory_upgrade"] = true
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(prefs); err != nil {
+		return err
+	}
+	tmp := path + ".karpat-dl-tmp"
+	if err := os.WriteFile(tmp, bytes.TrimRight(buf.Bytes(), "\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+type savedSessionTabs struct {
+	ActiveURL string   `json:"active_url"`
+	Tabs      []string `json:"tabs,omitempty"`
+}
+
+func isRestorableURL(u string) bool {
+	u = strings.TrimSpace(u)
+	return strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://")
+}
+
+func (b *Browser) sessionFilePath() string {
+	if b.cfg.ProfileDir == "" || strings.HasPrefix(filepath.Base(b.cfg.ProfileDir), "karpat-computer-profile-") {
+		return ""
+	}
+	return filepath.Join(b.cfg.ProfileDir, "karpat-last-session.json")
+}
+
+// saveSessionTabs persists the active & open HTTP(S) tab URLs inside the Chrome profile
+// so a daemon or X11 restart restores the user's signed-in tabs instead of landing on about:blank.
+func (b *Browser) saveSessionTabs(ctx context.Context) {
+	path := b.sessionFilePath()
+	if path == "" {
+		return
+	}
+	curURL, _ := b.PageInfo(ctx)
+	var urls []string
+	seen := map[string]bool{}
+	if isRestorableURL(curURL) {
+		urls = append(urls, curURL)
+		seen[curURL] = true
+	}
+	if tabs, err := b.ListTabs(ctx); err == nil {
+		for _, t := range tabs {
+			if isRestorableURL(t.URL) && !seen[t.URL] {
+				urls = append(urls, t.URL)
+				seen[t.URL] = true
+				if len(urls) >= 5 {
+					break
+				}
+			}
+		}
+	}
+	if len(urls) == 0 {
+		return
+	}
+	data, err := json.Marshal(savedSessionTabs{ActiveURL: urls[0], Tabs: urls})
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, data, 0o600) == nil {
+		_ = os.Rename(tmp, path)
+	}
+}
+
+// restoreSessionTabs re-opens the last saved tab(s) when Chrome starts on about:blank / newtab.
+func (b *Browser) restoreSessionTabs(ctx context.Context) {
+	path := b.sessionFilePath()
+	if path == "" {
+		return
+	}
+	curURL, _ := b.PageInfo(ctx)
+	if isRestorableURL(curURL) {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var saved savedSessionTabs
+	if json.Unmarshal(raw, &saved) != nil {
+		return
+	}
+	if !isRestorableURL(saved.ActiveURL) {
+		return
+	}
+	_, _ = b.Call(ctx, "Page.navigate", map[string]any{"url": saved.ActiveURL})
+	b.waitSettle(ctx, 4*time.Second)
+	for _, extra := range saved.Tabs {
+		if extra == saved.ActiveURL || !isRestorableURL(extra) {
+			continue
+		}
+		_, _ = b.Call(ctx, "Target.createTarget", map[string]any{"url": extra})
+	}
 }
 
 // ParseInt helper for CLI arguments.

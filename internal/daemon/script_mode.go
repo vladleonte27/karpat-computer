@@ -246,6 +246,9 @@ func (s *Server) scriptEnv(tmp string, timeout time.Duration) []string {
 		"PYTHONIOENCODING=utf-8",
 		"PYTHONDONTWRITEBYTECODE=1",
 	)
+	if disp := s.effectiveDisplay(); disp != "" {
+		env = setEnvVar(env, "DISPLAY", disp)
+	}
 	return env
 }
 

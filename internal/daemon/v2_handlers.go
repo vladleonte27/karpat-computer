@@ -739,7 +739,17 @@ func (s *Server) execRoutineNowLocked(ctx context.Context, id string) CmdRespons
 		}
 	}
 	if target == nil {
-		return CmdResponse{OK: false, Out: fmt.Sprintf("error: routine %q not found", id)}
+		return CmdResponse{
+			OK:  false,
+			Out: fmt.Sprintf("error: routine %q not found", id),
+			Data: map[string]any{
+				"structured_error": true,
+				"code":             "not_found",
+				"found":            false,
+				"routine_id":       id,
+				"error":            fmt.Sprintf("routine %q not found", id),
+			},
+		}
 	}
 	var res CmdResponse
 	switch {
