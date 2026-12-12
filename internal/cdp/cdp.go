@@ -1273,8 +1273,26 @@ func (b *Browser) ClickRef(ctx context.Context, target, button string, clickCoun
 	_ = b.DispatchMouse(ctx, "mouseReleased", cx, cy, button, clickCount, 0, 0)
 
 	b.waitSettle(ctx, 4*time.Second)
-	_, _ = b.CaptureFrame(ctx, 68)
 	afterURL, afterTitle := b.PageInfo(ctx)
+	// Give SPA / client-side routers (Next.js, React Router, etc.) a brief window to commit
+	// history.pushState navigation after clicking a link or button.
+	if afterURL == beforeURL && (entry.Role == "link" || entry.Role == "button") {
+		deadline := time.Now().Add(650 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			time.Sleep(90 * time.Millisecond)
+			u2, t2 := b.PageInfo(ctx)
+			if u2 != beforeURL {
+				afterURL, afterTitle = u2, t2
+				b.waitSettle(ctx, 2*time.Second)
+				afterURL, afterTitle = b.PageInfo(ctx)
+				break
+			}
+		}
+	}
+	_, _ = b.CaptureFrame(ctx, 68)
+	if afterURL != beforeURL {
+		b.saveSessionTabs(ctx)
+	}
 	afterSnap, _, _, _ := b.Snapshot(ctx, true, 150)
 
 	diffLines, diffTotal := snap.Diff(beforeLines, afterSnap.Lines, 10)

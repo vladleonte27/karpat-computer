@@ -601,8 +601,8 @@ func (s *Server) recordAction(cmd, text string, box *cdp.Box, url, title, stopCl
 	}
 	s.logMu.Lock()
 	s.actions = append(s.actions, entry)
-	if len(s.actions) > 120 {
-		s.actions = s.actions[len(s.actions)-120:]
+	if len(s.actions) > 500 {
+		s.actions = s.actions[len(s.actions)-500:]
 	}
 	if url != "" {
 		s.lastURL = url
@@ -695,7 +695,7 @@ func (s *Server) ExecuteCmd(ctx context.Context, req CmdRequest) CmdResponse {
 		disp := s.effectiveDisplay()
 		return CmdResponse{
 			OK:  true,
-			Out: fmt.Sprintf("session=%s held=%v url=%s rss_mb=%d display=%s cdp_port=%d chrome_pid=%d downloads=%s", s.cfg.SessionName, held, u, currentRSSMB(), disp, cdpPort, chromePID, downloadsDir),
+			Out: fmt.Sprintf("session=%s held=%v url=%s rss_mb=%d display=%s cdp_port=%d chrome_pid=%d downloads_dir=%s", s.cfg.SessionName, held, u, currentRSSMB(), disp, cdpPort, chromePID, downloadsDir),
 			Data: map[string]any{
 				"session":       s.cfg.SessionName,
 				"held":          held,
@@ -1017,6 +1017,7 @@ func (s *Server) approvalGate(ctx context.Context, cmd, curURL, target string, w
 	res := s.policy.Wait(ctx, pending, waitDur)
 	switch res.Decision {
 	case "approve", "always_allow":
+		s.recordAction("approval."+res.Decision, fmt.Sprintf("human %s %s (%s)", res.Decision, cmd, reason), nil, curURL, "", "", "")
 		return CmdResponse{}, false
 	case "takeover":
 		out := fmt.Sprintf("paused: human clicked Take Over on approval gate (%s). Retry after handback.", reason)
@@ -1538,7 +1539,7 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		}
 		out, err := s.browser.ClickRef(ctx, args[0], button, clicks)
 		if err != nil {
-			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+			return refActionErr(args[0], err)
 		}
 		s.recordAction(cmd, out.Summary, out.Box, out.URL, out.Title, out.StopClass, out.StopReason)
 		return outcomeToResp(out)
@@ -1550,7 +1551,7 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		enter, _ := opts["enter"].(bool)
 		out, err := s.browser.FillRef(ctx, args[0], args[1], enter)
 		if err != nil {
-			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+			return refActionErr(args[0], err)
 		}
 		s.recordAction("fill", out.Summary, out.Box, out.URL, out.Title, out.StopClass, out.StopReason)
 		return outcomeToResp(out)
@@ -1693,7 +1694,7 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		}
 		out, err := s.browser.HoverRef(ctx, args[0])
 		if err != nil {
-			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+			return refActionErr(args[0], err)
 		}
 		s.recordAction("hover", out.Summary, out.Box, out.URL, out.Title, "", "")
 		return outcomeToResp(out)
@@ -1704,7 +1705,7 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		}
 		out, err := s.browser.SelectOption(ctx, args[0], args[1])
 		if err != nil {
-			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+			return refActionErr(args[0], err)
 		}
 		s.recordAction("select", out.Summary, out.Box, out.URL, out.Title, "", "")
 		return outcomeToResp(out)
@@ -1857,6 +1858,23 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 	default:
 		return CmdResponse{OK: false, Out: fmt.Sprintf("error: unknown command %q", cmd)}
 	}
+}
+
+func refActionErr(ref string, err error) CmdResponse {
+	msg := err.Error()
+	if strings.Contains(msg, "unknown or stale ref") || strings.Contains(msg, "no longer attached") {
+		return CmdResponse{
+			OK:  false,
+			Out: "error: " + msg,
+			Data: map[string]any{
+				"structured_error": true,
+				"code":             "stale_ref",
+				"ref":              ref,
+				"error":            msg,
+			},
+		}
+	}
+	return CmdResponse{OK: false, Out: "error: " + msg}
 }
 
 func outcomeToResp(out cdp.ActionOutcome) CmdResponse {

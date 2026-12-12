@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"strconv"
@@ -174,7 +175,7 @@ func (b *Browser) tabs(ctx context.Context) ([]TabInfo, error) {
 	}
 	tabs := make([]TabInfo, len(ordered))
 	for i, p := range ordered {
-		tabs[i] = TabInfo{Index: i + 1, ID: p.ID, Title: p.Title, URL: p.URL, Active: p.ID == curID}
+		tabs[i] = TabInfo{Index: i + 1, ID: p.ID, Title: html.UnescapeString(p.Title), URL: p.URL, Active: p.ID == curID}
 	}
 	return tabs, nil
 }
