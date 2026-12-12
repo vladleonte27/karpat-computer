@@ -681,21 +681,112 @@ function startDialogWatcher(ctx, baseURL, token) {
     return true;
   }
 
+  async function presentApprovalViaNativeForm(apr) {
+    const target = getActiveSessionAndClient();
+    if (!target) return false;
+    const session = target.session;
+    const client = target.client;
+    const keyID = "apr:" + apr.id;
+
+    let created;
+    try {
+      created = await client.session.form.create({
+        sessionID: session.id,
+        title: "Approve sensitive action — " + (apr.cmd || "action"),
+        metadata: {
+          kind: "mcp-elicitation",
+          message: (apr.reason || "Action requires approval") + (apr.target ? "\nTarget: " + apr.target : ""),
+        },
+        fields: [
+          {
+            key: "decision",
+            type: "string",
+            title: "Decision",
+            options: [
+              { value: "approve", label: "Approve once" },
+              { value: "always_allow", label: "Always allow on this site" },
+              { value: "deny", label: "Deny" },
+            ],
+            default: "approve",
+            required: true,
+          },
+        ],
+      });
+    } catch (_) {
+      return false;
+    }
+
+    const formID = created && created.id;
+    if (!formID) return false;
+    let done = false;
+
+    function finishLocal() {
+      if (done) return;
+      done = true;
+      clearInterval(watchTimer);
+      activeForms.delete(keyID);
+    }
+
+    const watchTimer = setInterval(async function () {
+      if (done || stopped) return;
+      try {
+        const detail = await client.session.form.get({ sessionID: session.id, formID: formID });
+        const st = detail && detail.state;
+        if (!st || st.status === "pending") return;
+        finishLocal();
+        const decision = st.status === "answered" && st.answer && st.answer.decision
+          ? String(st.answer.decision)
+          : "deny";
+        await fetch(baseURL + "/approvals/" + encodeURIComponent(apr.id), {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ decision: decision }),
+        });
+      } catch (_) {}
+    }, 250);
+
+    activeForms.set(keyID, {
+      cancel: function () {
+        if (done) return;
+        finishLocal();
+        try { client.session.form.cancel({ sessionID: session.id, formID: formID }); } catch (_) {}
+      },
+    });
+    return true;
+  }
+
   async function syncPending() {
     if (stopped) return;
     try {
-      const r = await fetch(baseURL + "/dialogs", { headers: authHeaders() });
-      const j = await r.json();
-      if (!j || !j.ok || !Array.isArray(j.dialogs)) return;
+      const [rDlg, rPol] = await Promise.all([
+        fetch(baseURL + "/dialogs", { headers: authHeaders() }),
+        fetch(baseURL + "/policy", { headers: authHeaders() }),
+      ]);
+      const jDlg = await rDlg.json().catch(function () { return {}; });
+      const jPol = await rPol.json().catch(function () { return {}; });
       const activeIDs = new Set();
-      for (let i = 0; i < j.dialogs.length; i++) {
-        const d = j.dialogs[i];
-        activeIDs.add(d.id);
-        if (!activeForms.has(d.id)) {
-          // Reserve slot immediately so concurrent SSE/poll doesn't create duplicate forms
-          activeForms.set(d.id, { cancel: function () {} });
-          const ok = await presentViaNativeOpenCodeForm(d);
-          if (!ok) activeForms.delete(d.id);
+
+      if (jDlg && jDlg.ok && Array.isArray(jDlg.dialogs)) {
+        for (let i = 0; i < jDlg.dialogs.length; i++) {
+          const d = jDlg.dialogs[i];
+          activeIDs.add(d.id);
+          if (!activeForms.has(d.id)) {
+            activeForms.set(d.id, { cancel: function () {} });
+            const ok = await presentViaNativeOpenCodeForm(d);
+            if (!ok) activeForms.delete(d.id);
+          }
+        }
+      }
+      if (jPol && jPol.ok && Array.isArray(jPol.pending)) {
+        for (let i = 0; i < jPol.pending.length; i++) {
+          const a = jPol.pending[i];
+          const k = "apr:" + a.id;
+          activeIDs.add(k);
+          if (!activeForms.has(k)) {
+            activeForms.set(k, { cancel: function () {} });
+            const ok = await presentApprovalViaNativeForm(a);
+            if (!ok) activeForms.delete(k);
+          }
         }
       }
       activeForms.forEach(function (handle, id) {
@@ -717,7 +808,7 @@ function startDialogWatcher(ctx, baseURL, token) {
       es.onmessage = function (ev) {
         try {
           const data = JSON.parse(ev.data);
-          if (data && (data.cmd === "dialog.open" || data.cmd === "dialog.closed")) {
+          if (data && (data.cmd === "dialog.open" || data.cmd === "dialog.closed" || data.cmd === "approval.pending" || (typeof data.cmd === "string" && data.cmd.indexOf("approval.") === 0))) {
             syncPending();
           }
         } catch (_) {}

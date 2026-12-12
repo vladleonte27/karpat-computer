@@ -24,7 +24,9 @@ import (
 	"karpat.cloud/karpat-computer/internal/cdp"
 	"karpat.cloud/karpat-computer/internal/desktop"
 	"karpat.cloud/karpat-computer/internal/hold"
+	"karpat.cloud/karpat-computer/internal/jobs"
 	"karpat.cloud/karpat-computer/internal/library"
+	"karpat.cloud/karpat-computer/internal/memory"
 	"karpat.cloud/karpat-computer/internal/policy"
 	"karpat.cloud/karpat-computer/internal/routines"
 	"karpat.cloud/karpat-computer/internal/skills"
@@ -77,6 +79,8 @@ type Server struct {
 	recorder *skills.Recorder
 	policy   *policy.Engine
 	vault    *vault.Store
+	memory   *memory.Store
+	jobs     *jobs.Manager
 	routines *routines.Scheduler
 	library  *library.Indexer
 	dialogs  *dialogHub
@@ -134,6 +138,10 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("vault store: %w", err)
 	}
+	memStore, err := memory.NewStore(filepath.Join(cfg.DataDir, "memory.enc"), cfg.Token)
+	if err != nil {
+		return nil, fmt.Errorf("memory store: %w", err)
+	}
 	libIdx, err := library.NewIndexer(cfg.WorkspaceDir)
 	if err != nil {
 		return nil, fmt.Errorf("library indexer: %w", err)
@@ -148,6 +156,8 @@ func New(cfg Config) (*Server, error) {
 		recorder:   skills.NewRecorder(),
 		policy:     polEng,
 		vault:      vltStore,
+		memory:     memStore,
+		jobs:       jobs.NewManager(),
 		library:    libIdx,
 		dialogs:    newDialogHub(),
 		authLim:    newAuthRateLimiter(20, time.Minute),
@@ -166,6 +176,9 @@ func New(cfg Config) (*Server, error) {
 func (s *Server) Close() {
 	if s.routines != nil {
 		s.routines.Stop()
+	}
+	if s.jobs != nil {
+		s.jobs.StopAll()
 	}
 }
 
@@ -777,7 +790,143 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 	// Commands that do not require the Chromium browser backend
 	switch cmd {
 	case "exec":
-		return s.runShellExec(ctx, args)
+		return s.runShellExec(ctx, args, opts)
+	case "job_start":
+		if !s.cfg.AllowExec {
+			return CmdResponse{OK: false, Out: "error: shell exec disabled (start daemon with --allow-exec to enable)"}
+		}
+		command := strings.TrimSpace(strings.Join(args, " "))
+		workdir, _ := opts["workdir"].(string)
+		if workdir == "" {
+			workdir = s.cfg.WorkspaceDir
+		}
+		timeout := 30 * time.Minute
+		if secs, ok := opts["timeout_sec"].(float64); ok && secs >= 5 && secs <= 7200 {
+			timeout = time.Duration(secs * float64(time.Second))
+		}
+		info, err := s.jobs.Start(command, workdir, timeout)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("job.start", fmt.Sprintf("started background job %s (pid=%d): %s", info.ID, info.PID, command), nil, "", "", "", "")
+		return CmdResponse{
+			OK:   true,
+			Out:  fmt.Sprintf("started background job %s (pid=%d, status=%s). Check progress with computer_job_status(id=%q).", info.ID, info.PID, info.Status, info.ID),
+			Data: map[string]any{"job": info},
+		}
+	case "job_status":
+		if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+			return CmdResponse{OK: false, Out: "error: job_status requires <id>"}
+		}
+		tail := 4000
+		if n, ok := opts["tail_bytes"].(float64); ok && n > 0 {
+			tail = int(n)
+		}
+		info, err := s.jobs.Status(args[0], tail)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		out := fmt.Sprintf("job %s: status=%s exit_code=%d duration=%dms (%d bytes output)", info.ID, info.Status, info.ExitCode, info.DurationMs, info.OutputSize)
+		if strings.TrimSpace(info.OutputTail) != "" {
+			out += "\n---\n" + info.OutputTail
+		}
+		return CmdResponse{OK: true, Out: out, Data: map[string]any{"job": info}}
+	case "job_list":
+		list := s.jobs.List()
+		if len(list) == 0 {
+			return CmdResponse{OK: true, Out: "(no background jobs started yet)", Data: map[string]any{"jobs": list}}
+		}
+		var lines []string
+		for _, j := range list {
+			lines = append(lines, fmt.Sprintf("- %s [%s, exit=%d, %dms]: %s", j.ID, j.Status, j.ExitCode, j.DurationMs, j.Command))
+		}
+		return CmdResponse{OK: true, Out: strings.Join(lines, "\n"), Data: map[string]any{"jobs": list}}
+	case "job_kill":
+		if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+			return CmdResponse{OK: false, Out: "error: job_kill requires <id>"}
+		}
+		info, err := s.jobs.Kill(args[0])
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("job.kill", "killed background job "+info.ID, nil, "", "", "", "")
+		return CmdResponse{OK: true, Out: fmt.Sprintf("killed job %s (status=%s)", info.ID, info.Status), Data: map[string]any{"job": info}}
+	case "memory_store":
+		key, _ := opts["key"].(string)
+		val, _ := opts["value"].(string)
+		scope, _ := opts["scope"].(string)
+		var tags []string
+		if rawTags, ok := opts["tags"].([]any); ok {
+			for _, t := range rawTags {
+				tags = append(tags, fmt.Sprint(t))
+			}
+		}
+		entry, err := s.memory.Put(memory.Entry{Key: key, Value: val, Scope: scope, Tags: tags})
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("memory.store", fmt.Sprintf("stored memory %q (scope=%s)", entry.Key, entry.Scope), nil, "", "", "", "")
+		return CmdResponse{OK: true, Out: fmt.Sprintf("stored encrypted memory %q (scope=%s)", entry.Key, entry.Scope), Data: map[string]any{"entry": entry}}
+	case "memory_recall":
+		query, _ := opts["query"].(string)
+		scope, _ := opts["scope"].(string)
+		limit := 15
+		if n, ok := opts["limit"].(float64); ok && n > 0 {
+			limit = int(n)
+		}
+		entries := s.memory.Recall(query, scope, limit)
+		if len(entries) == 0 {
+			return CmdResponse{OK: true, Out: "(no matching memories found)", Data: map[string]any{"entries": entries}}
+		}
+		var lines []string
+		for _, e := range entries {
+			lines = append(lines, fmt.Sprintf("- [%s] %s: %s", e.Scope, e.Key, e.Value))
+		}
+		return CmdResponse{OK: true, Out: strings.Join(lines, "\n"), Data: map[string]any{"entries": entries}}
+	case "memory_list":
+		scope, _ := opts["scope"].(string)
+		limit := 30
+		if n, ok := opts["limit"].(float64); ok && n > 0 {
+			limit = int(n)
+		}
+		entries := s.memory.List(scope, limit)
+		if len(entries) == 0 {
+			return CmdResponse{OK: true, Out: "(no memories saved yet — use memory_store to persist facts across sessions)", Data: map[string]any{"entries": entries}}
+		}
+		var lines []string
+		for _, e := range entries {
+			lines = append(lines, fmt.Sprintf("- [%s] %s: %s", e.Scope, e.Key, e.Value))
+		}
+		return CmdResponse{OK: true, Out: fmt.Sprintf("%d memory item(s):\n%s", len(entries), strings.Join(lines, "\n")), Data: map[string]any{"entries": entries}}
+	case "memory_delete":
+		if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+			return CmdResponse{OK: false, Out: "error: memory_delete requires <key>"}
+		}
+		if err := s.memory.Delete(args[0]); err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		return CmdResponse{OK: true, Out: "deleted memory " + args[0]}
+	case "audit_log":
+		limit := 30
+		if n, ok := opts["limit"].(float64); ok && n > 0 && n <= 120 {
+			limit = int(n)
+		}
+		s.logMu.RLock()
+		start := 0
+		if len(s.actions) > limit {
+			start = len(s.actions) - limit
+		}
+		recent := append([]ActionLogEntry(nil), s.actions[start:]...)
+		s.logMu.RUnlock()
+		var lines []string
+		for _, a := range recent {
+			ts := time.Unix(int64(a.Timestamp), 0).UTC().Format("15:04:05")
+			lines = append(lines, fmt.Sprintf("%s [%s] %s", ts, a.Cmd, a.Text))
+		}
+		if len(lines) == 0 {
+			lines = []string{"(no audit entries yet)"}
+		}
+		return CmdResponse{OK: true, Out: strings.Join(lines, "\n"), Data: map[string]any{"actions": recent}}
 	case "vault_list":
 		kind := vault.ItemKind("")
 		if len(args) > 0 {
@@ -837,7 +986,13 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		if len(args) == 0 {
 			return CmdResponse{OK: false, Out: "error: skill_run requires <slug>"}
 		}
-		return s.runSkillRecipe(ctx, args[0])
+		params := map[string]string{}
+		if rawArgs, ok := opts["args"].(map[string]any); ok {
+			for k, v := range rawArgs {
+				params[k] = fmt.Sprint(v)
+			}
+		}
+		return s.runSkillRecipe(ctx, args[0], params)
 	case "routine_list":
 		list := s.routines.List()
 		raw, _ := json.MarshalIndent(list, "", "  ")
@@ -879,6 +1034,13 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 			return CmdResponse{OK: false, Out: "error: " + err.Error()}
 		}
 		return CmdResponse{OK: true, Out: "deleted routine " + args[0]}
+	case "routine_run_now":
+		if len(args) == 0 {
+			return CmdResponse{OK: false, Out: "error: routine_run_now requires <id>"}
+		}
+		// Release cmdMu? Note: executeRoutine calls ExecuteCmd; run asynchronously or directly via internal dispatch.
+		// To avoid cmdMu deadlock, run via s.runRoutineUnlocked!
+		return s.execRoutineNowLocked(ctx, args[0])
 	case "library_list":
 		cat := "all"
 		if len(args) > 0 && args[0] != "" {
@@ -888,12 +1050,28 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		if len(args) > 1 {
 			q = args[1]
 		}
+		limit := 20
+		if n, ok := opts["limit"].(float64); ok && n > 0 && n <= 200 {
+			limit = int(n)
+		}
 		items, err := s.library.List(cat, q)
 		if err != nil {
 			return CmdResponse{OK: false, Out: "error: " + err.Error()}
 		}
-		raw, _ := json.MarshalIndent(items, "", "  ")
-		return CmdResponse{OK: true, Out: fmt.Sprintf("%d artifact(s):\n%s", len(items), string(raw)), Data: map[string]any{"artifacts": items}}
+		total := len(items)
+		if len(items) > limit {
+			items = items[:limit]
+		}
+		var lines []string
+		for _, it := range items {
+			lines = append(lines, fmt.Sprintf("- [%s] %s (%d KB, %s)", it.Category, it.Path, max(1, it.SizeBytes/1024), it.ModTime.Format("2006-01-02 15:04")))
+		}
+		if len(lines) == 0 {
+			lines = []string{"(no artifacts found)"}
+		} else if total > len(items) {
+			lines = append(lines, fmt.Sprintf("... (%d more — pass limit=%d or category=file|page|media)", total-len(items), total))
+		}
+		return CmdResponse{OK: true, Out: fmt.Sprintf("%d artifact(s) (showing %d):\n%s", total, len(items), strings.Join(lines, "\n")), Data: map[string]any{"total": total, "artifacts": items}}
 	case "desktop_launch":
 		if s.desktop == nil {
 			return CmdResponse{OK: false, Out: "error: desktop mode disabled (start daemon with --mode desktop)"}
@@ -1062,12 +1240,32 @@ func (s *Server) dispatchLocked(ctx context.Context, cmd string, args []string, 
 		return outcomeToResp(out)
 
 	case "read":
+		if tab, ok := opts["tab"].(string); ok && strings.TrimSpace(tab) != "" {
+			if _, err := s.browser.SwitchTab(ctx, tab); err != nil {
+				return CmdResponse{OK: false, Out: "error switching tab: " + err.Error()}
+			}
+		}
 		maxChars := 4000
 		if len(args) > 0 {
 			maxChars = cdp.ParseInt(args[0], 4000)
 		}
-		txt, u, t := s.browser.ReadText(ctx, maxChars)
-		data := map[string]any{"url": u, "title": t, "chars": len(txt)}
+		offset := 0
+		if n, ok := opts["offset"].(float64); ok && n > 0 {
+			offset = int(n)
+		}
+		txt, u, t := s.browser.ReadText(ctx, offset+maxChars)
+		totalChars := len(txt)
+		if offset > 0 {
+			if offset >= len(txt) {
+				txt = ""
+			} else {
+				txt = txt[offset:]
+			}
+		}
+		if len(txt) > maxChars {
+			txt = txt[:maxChars]
+		}
+		data := map[string]any{"url": u, "title": t, "chars": len(txt), "offset": offset, "total_chars": totalChars}
 		outTxt := txt
 		if hit := detectPromptInjection(txt); hit != "" {
 			data["prompt_injection_warning"] = hit
@@ -1327,16 +1525,44 @@ func outcomeToResp(out cdp.ActionOutcome) CmdResponse {
 	return CmdResponse{OK: true, Out: msg, Data: data}
 }
 
-func (s *Server) runShellExec(ctx context.Context, args []string) CmdResponse {
+func (s *Server) runShellExec(ctx context.Context, args []string, opts map[string]any) CmdResponse {
 	if !s.cfg.AllowExec {
 		return CmdResponse{OK: false, Out: "error: shell exec disabled (start daemon with --allow-exec to enable)"}
 	}
-	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+	command := strings.TrimSpace(strings.Join(args, " "))
+	if command == "" {
 		return CmdResponse{OK: false, Out: "error: exec requires a command string"}
 	}
-	execCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	workdir, _ := opts["workdir"].(string)
+	if bg, _ := opts["background"].(bool); bg {
+		if workdir == "" {
+			workdir = s.cfg.WorkspaceDir
+		}
+		timeout := 30 * time.Minute
+		if secs, ok := opts["timeout_sec"].(float64); ok && secs >= 5 && secs <= 7200 {
+			timeout = time.Duration(secs * float64(time.Second))
+		}
+		info, err := s.jobs.Start(command, workdir, timeout)
+		if err != nil {
+			return CmdResponse{OK: false, Out: "error: " + err.Error()}
+		}
+		s.recordAction("job.start", fmt.Sprintf("started background job %s (pid=%d): %s", info.ID, info.PID, command), nil, "", "", "", "")
+		return CmdResponse{
+			OK:   true,
+			Out:  fmt.Sprintf("started background job %s (pid=%d, status=%s). Poll with computer_job_status(id=%q).", info.ID, info.PID, info.Status, info.ID),
+			Data: map[string]any{"job": info, "job_id": info.ID},
+		}
+	}
+	timeout := 30 * time.Second
+	if secs, ok := opts["timeout_sec"].(float64); ok && secs >= 1 && secs <= 300 {
+		timeout = time.Duration(secs * float64(time.Second))
+	}
+	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c := exec.CommandContext(execCtx, "/bin/sh", "-c", strings.Join(args, " "))
+	c := exec.CommandContext(execCtx, "/bin/sh", "-c", command)
+	if workdir != "" {
+		c.Dir = workdir
+	}
 	out, err := c.CombinedOutput()
 	text := string(out)
 	if len(text) > 16000 {
@@ -1347,14 +1573,28 @@ func (s *Server) runShellExec(ctx context.Context, args []string) CmdResponse {
 		if ee, ok := err.(*exec.ExitError); ok {
 			exitCode = ee.ExitCode()
 		} else {
-			exitCode = -1
+			// Real spawn/timeout error — report as failure with any captured output.
+			return CmdResponse{
+				OK:   false,
+				Out:  fmt.Sprintf("exec error: %v\n%s", err, text),
+				Data: map[string]any{"exit_code": -1, "output": text},
+			}
 		}
 	}
-	s.recordAction("exec", fmt.Sprintf("exec (exit=%d): %s", exitCode, strings.Join(args, " ")), nil, "", "", "", "")
+	s.recordAction("exec", fmt.Sprintf("exec (exit=%d): %s", exitCode, command), nil, "", "", "", "")
+	formatted := text
+	if exitCode != 0 {
+		if strings.TrimSpace(formatted) == "" {
+			formatted = fmt.Sprintf("[exit_code=%d] (no output)", exitCode)
+		} else {
+			formatted = fmt.Sprintf("[exit_code=%d]\n%s", exitCode, formatted)
+		}
+	}
+	// Always return OK=true when command actually executed so non-zero exit codes never swallow stdout!
 	return CmdResponse{
-		OK:   err == nil,
-		Out:  text,
-		Data: map[string]any{"exit_code": exitCode},
+		OK:   true,
+		Out:  formatted,
+		Data: map[string]any{"exit_code": exitCode, "output": text},
 	}
 }
 

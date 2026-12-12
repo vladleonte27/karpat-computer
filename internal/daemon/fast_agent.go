@@ -17,6 +17,11 @@ import (
 // (<3 interactive refs — e.g. Canvas/WebGL/PDF/custom widgets) OR when a non-browser native
 // Linux app window (Terminal, Files, etc.) is focused on the desktop.
 func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdResponse {
+	if tab, ok := opts["tab"].(string); ok && strings.TrimSpace(tab) != "" && s.browser != nil {
+		if _, err := s.browser.SwitchTab(ctx, tab); err != nil {
+			return CmdResponse{OK: false, Out: "error switching tab: " + err.Error()}
+		}
+	}
 	interactive := true
 	if v, ok := opts["interactive"].(bool); ok {
 		interactive = v
@@ -29,6 +34,28 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 	if v, ok := opts["include_image"].(bool); ok {
 		includeImage = v
 	}
+	mode := "refs"
+	if m, ok := opts["mode"].(string); ok {
+		switch strings.ToLower(strings.TrimSpace(m)) {
+		case "text", "both", "refs":
+			mode = strings.ToLower(strings.TrimSpace(m))
+		}
+	}
+	limit := 150
+	if !interactive {
+		limit = 300
+	}
+	if n, ok := opts["limit"].(float64); ok && n >= 10 && n <= 600 {
+		limit = int(n)
+	}
+	afterRef := ""
+	if a, ok := opts["after"].(string); ok {
+		afterRef = strings.TrimPrefix(strings.TrimSpace(a), "@")
+	}
+	maxChars := 3500
+	if n, ok := opts["max_chars"].(float64); ok && n >= 200 && n <= 20000 {
+		maxChars = int(n)
+	}
 
 	var wins []desktop.WindowInfo
 	browserFocused := true
@@ -38,17 +65,14 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 		browserFocused, activeWin = desktop.IsBrowserFocused(wins)
 	}
 
-	maxLines := 150
-	if !interactive {
-		maxLines = 300
-	}
-
 	var sb strings.Builder
 	var u, t, stopCls, stopRsn string
 	refCount := 0
 	truncated := 0
+	nextAfter := ""
 
-	if len(wins) > 0 {
+	// Only print Desktop windows when >1 window exists or a non-browser app is focused (cuts noise).
+	if len(wins) > 1 || (!browserFocused && len(wins) > 0) {
 		sb.WriteString("Desktop windows:\n")
 		for _, w := range wins {
 			mark := " "
@@ -60,24 +84,71 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 	}
 
 	if s.browser != nil {
-		res, urlStr, titleStr, err := s.browser.Snapshot(ctx, interactive, maxLines)
+		// Fetch full list up to 600 lines when paginating so after="e150" can slice cleanly.
+		fetchLimit := limit
+		if afterRef != "" && fetchLimit < 600 {
+			fetchLimit = 600
+		}
+		res, urlStr, titleStr, err := s.browser.Snapshot(ctx, interactive, fetchLimit)
 		if err == nil {
 			u, t = urlStr, titleStr
 			refCount = len(res.Refs)
-			truncated = res.Truncated
 			stopCls, stopRsn = res.StopClass, res.StopReason
 			fmt.Fprintf(&sb, "URL: %s\nTitle: %s\n", u, t)
 			if stopCls != "" {
 				fmt.Fprintf(&sb, "STOP [%s]: %s\n", stopCls, stopRsn)
 			}
-			if len(res.Lines) == 0 {
-				sb.WriteString("(no interactive accessibility controls found)\n")
-			} else {
-				sb.WriteString(strings.Join(res.Lines, "\n"))
-				if truncated > 0 {
-					fmt.Fprintf(&sb, "\n... (+%d more lines truncated)", truncated)
+			if mode == "refs" || mode == "both" {
+				lines := res.Lines
+				if afterRef != "" {
+					startIdx := 0
+					prefix := "[" + afterRef + "]"
+					for idx, ln := range lines {
+						if strings.Contains(ln, prefix) {
+							startIdx = idx + 1
+							break
+						}
+					}
+					if startIdx >= len(lines) {
+						lines = nil
+					} else {
+						lines = lines[startIdx:]
+					}
 				}
-				sb.WriteString("\n")
+				if len(lines) > limit {
+					truncated = len(lines) - limit + res.Truncated
+					lines = lines[:limit]
+					// Extract last ref on this page so agent can paginate cleanly with after="eN".
+					lastLine := lines[len(lines)-1]
+					if lb := strings.Index(lastLine, "[e"); lb >= 0 {
+						if rb := strings.Index(lastLine[lb:], "]"); rb > 2 {
+							nextAfter = lastLine[lb+1 : lb+rb]
+						}
+					}
+				} else {
+					truncated = res.Truncated
+				}
+				if len(lines) == 0 {
+					sb.WriteString("(no interactive accessibility controls found)\n")
+				} else {
+					sb.WriteString(strings.Join(lines, "\n"))
+					if truncated > 0 {
+						if nextAfter != "" {
+							fmt.Fprintf(&sb, "\n... (+%d more lines — paginate with after=%q)", truncated, nextAfter)
+						} else {
+							fmt.Fprintf(&sb, "\n... (+%d more lines truncated)", truncated)
+						}
+					}
+					sb.WriteString("\n")
+				}
+			}
+			if mode == "text" || mode == "both" {
+				txt, _, _ := s.browser.ReadText(ctx, maxChars)
+				if strings.TrimSpace(txt) != "" {
+					sb.WriteString("\nVisible page text:\n")
+					sb.WriteString(txt)
+					sb.WriteString("\n")
+				}
 			}
 		} else {
 			fmt.Fprintf(&sb, "Browser snapshot unavailable: %v\n", err)
@@ -87,7 +158,7 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 	// Smart auto-fallback: only take a screenshot when accessibility is insufficient
 	// (native non-browser app focused, or <3 interactive refs on a canvas/PDF/custom page).
 	fallbackReason := ""
-	if allowFallback {
+	if allowFallback && mode != "text" {
 		if !browserFocused && activeWin != nil {
 			fallbackReason = fmt.Sprintf("non-browser desktop window focused (%s: %s)", activeWin.Class, activeWin.Title)
 		} else if refCount < 3 {
@@ -104,19 +175,33 @@ func (s *Server) execObserve(ctx context.Context, opts map[string]any) CmdRespon
 		"stop_reason":     stopRsn,
 		"browser_focused": browserFocused,
 		"mode":            "accessibility",
+		"vault_matches":   []any{},
+		"memory_matches":  []any{},
+	}
+	if nextAfter != "" {
+		data["next_after"] = nextAfter
 	}
 	if len(wins) > 0 {
 		data["windows"] = wins
 	}
 
-	// Autonomy context (GrokBot-style): surface matching encrypted Vault logins (redacted)
-	// and saved Skills relevant to the current domain so the agent can act autonomously.
+	// Autonomy context (GrokBot-style): surface matching encrypted Vault logins (redacted),
+	// persistent site memories, and saved Skills relevant to the current domain.
 	if s.vault != nil && u != "" {
 		if matches := s.vault.MatchDomain(u); len(matches) > 0 {
 			data["vault_matches"] = matches
 			sb.WriteString("\nVault logins available for this site (use computer_vault_login — zero plaintext):\n")
 			for _, m := range matches {
 				fmt.Fprintf(&sb, "- %s (%s, user=%s, has_password=%v)\n", m.ID, m.Label, m.Username, m.HasPassword)
+			}
+		}
+	}
+	if s.memory != nil && u != "" {
+		if mems := s.memory.MatchHost(u, 5); len(mems) > 0 {
+			data["memory_matches"] = mems
+			sb.WriteString("\nSite memories recalled from VPS (memory_store):\n")
+			for _, m := range mems {
+				fmt.Fprintf(&sb, "- %s: %s\n", m.Key, m.Value)
 			}
 		}
 	}
@@ -200,9 +285,11 @@ func (s *Server) execBatchDo(ctx context.Context, opts map[string]any) CmdRespon
 	if v, ok := opts["include_image"].(bool); ok {
 		includeImage = v
 	}
+	dryRun, _ := opts["dry_run"].(bool)
 
 	var lines []string
 	var lastData map[string]any
+	var planVerdicts []map[string]any
 	for i, item := range rawSteps {
 		m, ok := item.(map[string]any)
 		if !ok {
@@ -238,6 +325,8 @@ func (s *Server) execBatchDo(ctx context.Context, opts map[string]any) CmdRespon
 
 		// Enforce Policy / Approvals Engine on EVERY sub-step inside computer_do
 		// so batched actions can never bypass auto-review or ask_first safety rules.
+		var policyAsk bool
+		var policyReason string
 		if s.policy != nil {
 			curURL := ""
 			if s.browser != nil {
@@ -249,13 +338,31 @@ func (s *Server) execBatchDo(ctx context.Context, opts map[string]any) CmdRespon
 					targetDesc = strings.TrimSpace(role + " " + name + " " + targetDesc)
 				}
 			}
-			if ask, reason := s.policy.Evaluate(stepCmd, curURL, targetDesc); ask {
-				lines = append(lines, fmt.Sprintf("%d. [%s] STOP [approval_required]: %s (call this action individually for human approval)", i+1, stepCmd, reason))
-				return CmdResponse{
-					OK:   false,
-					Out:  strings.Join(lines, "\n"),
-					Data: map[string]any{"stop_class": "approval_required", "stop_reason": reason, "step": i + 1},
-				}
+			policyAsk, policyReason = s.policy.Evaluate(stepCmd, curURL, targetDesc)
+		}
+
+		if dryRun {
+			verdict := "allowed"
+			if policyAsk {
+				verdict = "approval_required"
+			}
+			planVerdicts = append(planVerdicts, map[string]any{
+				"step":    i + 1,
+				"cmd":     stepCmd,
+				"args":    stepArgs,
+				"verdict": verdict,
+				"reason":  policyReason,
+			})
+			lines = append(lines, fmt.Sprintf("%d. [dry_run:%s] %s %s (%s)", i+1, verdict, stepCmd, strings.Join(stepArgs, " "), policyReason))
+			continue
+		}
+
+		if policyAsk {
+			lines = append(lines, fmt.Sprintf("%d. [%s] STOP [approval_required]: %s (call this action individually for human approval)", i+1, stepCmd, policyReason))
+			return CmdResponse{
+				OK:   false,
+				Out:  strings.Join(lines, "\n"),
+				Data: map[string]any{"stop_class": "approval_required", "stop_reason": policyReason, "step": i + 1},
 			}
 		}
 
@@ -275,6 +382,14 @@ func (s *Server) execBatchDo(ctx context.Context, opts map[string]any) CmdRespon
 				Out:  strings.Join(lines, "\n"),
 				Data: res.Data,
 			}
+		}
+	}
+
+	if dryRun {
+		return CmdResponse{
+			OK:   true,
+			Out:  strings.Join(lines, "\n"),
+			Data: map[string]any{"dry_run": true, "steps": planVerdicts},
 		}
 	}
 

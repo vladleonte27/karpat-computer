@@ -161,23 +161,38 @@ func (e *Engine) saveLocked() error {
 	return os.WriteFile(e.path, raw, 0o600)
 }
 
-var riskyKeywords = []string{
+var browserRiskyKeywords = []string{
 	"pay ", "pay now", "place order", "purchase", "buy now", "checkout", "confirm payment",
-	"delete ", "remove account", "destroy", "terminate", "cancel subscription", "drop ",
+	"delete account", "remove account", "destroy", "terminate", "cancel subscription", "drop table",
 	"publish", "send email", "send message", "post now", "tweet", "wire transfer", "transfer funds",
-	"rm -rf", "mkfs", "dd if=", "shutdown", "reboot",
+}
+
+var shellDestructivePatterns = []string{
+	"rm -rf /", "rm -rf ~", "rm -rf *", "mkfs", "dd if=", "shutdown", "reboot", ":(){", "chmod -r 777 /",
 }
 
 // Evaluate decides whether an action needs human approval right now.
+// Gates on action SEMANTICS (never free-text documentation in skill_save/memory_store).
 // Returns (needsApproval, reason).
 func (e *Engine) Evaluate(cmd, rawURL, targetText string) (bool, string) {
-	// Read-only / inspection commands never need approval
+	// Read-only, observation, and local agent state management commands never trigger
+	// browser payment/delete keyword heuristics.
 	switch cmd {
-	case "open", "snapshot", "read", "wait", "shot", "get", "tabs", "scroll", "back", "forward", "reload", "hover", "status", "ping":
+	case "open", "snapshot", "observe", "read", "wait", "shot", "get", "tabs", "tab_new", "tab_switch", "tab_close",
+		"scroll", "back", "forward", "reload", "hover", "status", "ping",
+		"desktop_windows", "vault_list", "library_list", "audit_log",
+		"skill_list", "skill_read", "skill_save", "skill_delete",
+		"routine_list", "routine_create", "routine_toggle", "routine_delete", "routine_run_now",
+		"memory_store", "memory_recall", "memory_list", "memory_delete",
+		"job_list", "job_status", "job_kill":
 		return false, ""
 	}
 
-	domain := hostOf(rawURL)
+	isShell := cmd == "exec" || cmd == "job_start"
+	domain := ""
+	if !isShell {
+		domain = hostOf(rawURL)
+	}
 	hay := strings.ToLower(strings.TrimSpace(cmd + " " + targetText))
 
 	e.mu.RLock()
@@ -203,7 +218,16 @@ func (e *Engine) Evaluate(cmd, rawURL, targetText string) (bool, string) {
 	case ModeStrict:
 		return true, fmt.Sprintf("strict review mode: confirm %s on %s", cmd, domainOrDefault(domain))
 	default: // ModeAutoReview
-		for _, kw := range riskyKeywords {
+		if isShell {
+			lowTarget := strings.ToLower(strings.TrimSpace(targetText))
+			for _, pat := range shellDestructivePatterns {
+				if strings.Contains(lowTarget, pat) {
+					return true, fmt.Sprintf("destructive shell pattern %q detected", pat)
+				}
+			}
+			return false, ""
+		}
+		for _, kw := range browserRiskyKeywords {
 			if strings.Contains(hay, kw) {
 				return true, fmt.Sprintf("sensitive action %q detected on %s", strings.TrimSpace(kw), domainOrDefault(domain))
 			}

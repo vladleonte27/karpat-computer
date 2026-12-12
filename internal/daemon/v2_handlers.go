@@ -197,7 +197,7 @@ func (s *Server) handleSkillBySlug(w http.ResponseWriter, r *http.Request) {
 	slug := parts[0]
 
 	if len(parts) == 2 && parts[1] == "run" && r.Method == http.MethodPost {
-		res := s.runSkillRecipe(r.Context(), slug)
+		res := s.runSkillRecipe(r.Context(), slug, nil)
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
@@ -223,8 +223,18 @@ func (s *Server) handleSkillBySlug(w http.ResponseWriter, r *http.Request) {
 }
 
 // runSkillRecipe replays a learned skill's recipe.json deterministically (fast mode, zero LLM tokens!),
-// returning structured per-step results and stopping cleanly if a selector moved or human takeover is active.
-func (s *Server) runSkillRecipe(ctx context.Context, slug string) CmdResponse {
+// supporting optional {{key}} template arguments and stopping cleanly if a selector moved or human takeover is active.
+func (s *Server) runSkillRecipe(ctx context.Context, slug string, params map[string]string) CmdResponse {
+	subst := func(raw string) string {
+		if len(params) == 0 || !strings.Contains(raw, "{{") {
+			return raw
+		}
+		out := raw
+		for k, v := range params {
+			out = strings.ReplaceAll(out, "{{"+k+"}}", v)
+		}
+		return out
+	}
 	sk, err := s.skills.Get(slug)
 	if err != nil {
 		return CmdResponse{OK: false, Out: "error: " + err.Error()}
@@ -232,8 +242,8 @@ func (s *Server) runSkillRecipe(ctx context.Context, slug string) CmdResponse {
 	if len(sk.Steps) == 0 {
 		return CmdResponse{
 			OK:   true,
-			Out:  fmt.Sprintf("skill %q is a SKILL.md guide with 0 deterministic recipe steps — follow its instructions:\n\n%s", sk.Name, sk.SkillMD),
-			Data: map[string]any{"slug": sk.Slug, "skill_md": sk.SkillMD},
+			Out:  fmt.Sprintf("skill %q is a SKILL.md guide with 0 deterministic recipe steps — follow its instructions:\n\n%s", sk.Name, subst(sk.SkillMD)),
+			Data: map[string]any{"slug": sk.Slug, "skill_md": subst(sk.SkillMD)},
 		}
 	}
 
@@ -256,7 +266,7 @@ func (s *Server) runSkillRecipe(ctx context.Context, slug string) CmdResponse {
 			if s.browser == nil {
 				return CmdResponse{OK: false, Out: "error: browser unavailable"}
 			}
-			out, err := s.browser.Open(ctx, st.URL)
+			out, err := s.browser.Open(ctx, subst(st.URL))
 			if err != nil {
 				return CmdResponse{OK: false, Out: fmt.Sprintf("step %d (open %s) failed: %v", st.Index, st.URL, err)}
 			}
@@ -281,7 +291,7 @@ func (s *Server) runSkillRecipe(ctx context.Context, slug string) CmdResponse {
 			if st.Selector == "" {
 				continue
 			}
-			out, err := s.browser.FillSelector(ctx, st.Selector, st.Value)
+			out, err := s.browser.FillSelector(ctx, st.Selector, subst(st.Value))
 			if err != nil {
 				return CmdResponse{OK: false, Out: fmt.Sprintf("step %d (fill %s) failed: %v", st.Index, st.Selector, err)}
 			}
@@ -312,7 +322,7 @@ func (s *Server) runSkillRecipe(ctx context.Context, slug string) CmdResponse {
 				logLines = append(logLines, fmt.Sprintf("step %d: %s", st.Index, out.Summary))
 			}
 		case skills.StepExec:
-			res := s.runShellExec(ctx, []string{st.Command})
+			res := s.runShellExec(ctx, []string{subst(st.Command)}, nil)
 			if !res.OK {
 				return CmdResponse{OK: false, Out: fmt.Sprintf("step %d (exec) failed: %s", st.Index, res.Out)}
 			}
@@ -716,6 +726,34 @@ func (s *Server) executeRoutine(ctx context.Context, rt routines.Routine) (bool,
 		return res.OK, res.Out
 	}
 	return false, "routine had no action"
+}
+
+// execRoutineNowLocked executes a saved routine immediately without re-acquiring cmdMu.
+func (s *Server) execRoutineNowLocked(ctx context.Context, id string) CmdResponse {
+	var target *routines.Routine
+	for _, r := range s.routines.List() {
+		if r.ID == id {
+			cp := r
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		return CmdResponse{OK: false, Out: fmt.Sprintf("error: routine %q not found", id)}
+	}
+	var res CmdResponse
+	switch {
+	case target.SkillSlug != "":
+		res = s.runSkillRecipe(ctx, target.SkillSlug, nil)
+	case target.Command != "":
+		res = s.runShellExec(ctx, []string{target.Command}, nil)
+	case target.URL != "":
+		res = s.dispatchLocked(ctx, "open", []string{target.URL}, nil)
+	default:
+		return CmdResponse{OK: false, Out: "error: routine has no action"}
+	}
+	s.recordAction("routine.run", fmt.Sprintf("ran routine %q (%s): ok=%v", target.Name, target.ID, res.OK), nil, "", "", "", "")
+	return res
 }
 
 // maybeSaveShotArtifact stores a copy of agent screenshots in the Artifact Library so they show up in /view.

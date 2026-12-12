@@ -261,3 +261,107 @@ func TestDialogAutoRedactsSensitiveFieldNames(t *testing.T) {
 		t.Fatalf("SECURITY FAILURE: api_key leaked to LLM output: %s", res.Out)
 	}
 }
+
+func TestV090MemoryJobsSemanticPolicyAndDryRun(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := New(Config{
+		ListenAddr:   "127.0.0.1:7700",
+		Token:        "test-token-v090-1234567890",
+		AllowExec:    true,
+		DataDir:      dir,
+		WorkspaceDir: filepath.Join(dir, "workspace"),
+	})
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. Semantic policy: skill_save containing "checkout" and skill_delete MUST NOT false-positive!
+	rSave := srv.ExecuteCmd(context.Background(), CmdRequest{
+		Cmd:  "skill_save",
+		Args: []string{"KarpatCloud Pricing Check", "Check checkout slugs vps-k0..vps-k5 on karpat.cloud"},
+		Opts: map[string]any{"description": "Pricing check"},
+	})
+	if !rSave.OK {
+		t.Fatalf("skill_save should not false-positive on policy: %+v", rSave)
+	}
+	rDel := srv.ExecuteCmd(context.Background(), CmdRequest{
+		Cmd:  "skill_delete",
+		Args: []string{"karpatcloud-pricing-check"},
+	})
+	if !rDel.OK {
+		t.Fatalf("skill_delete should not false-positive on policy: %+v", rDel)
+	}
+
+	// 2. computer_exec preserves stdout & exit_code even on non-zero exit!
+	rExec := srv.ExecuteCmd(context.Background(), CmdRequest{
+		Cmd:  "exec",
+		Args: []string{"echo hello-output; false"},
+	})
+	if !rExec.OK || !strings.Contains(rExec.Out, "hello-output") || rExec.Data["exit_code"] != 1 {
+		t.Fatalf("expected non-zero exec to keep stdout & exit_code=1, got %+v", rExec)
+	}
+
+	// 3. Background job lane: start, poll until done, inspect output, list!
+	rJob := srv.ExecuteCmd(context.Background(), CmdRequest{
+		Cmd:  "exec",
+		Args: []string{"echo bg-lane-ok"},
+		Opts: map[string]any{"background": true},
+	})
+	jobID, _ := rJob.Data["job_id"].(string)
+	if !rJob.OK || jobID == "" {
+		t.Fatalf("background job start failed: %+v", rJob)
+	}
+	var finalStatus CmdResponse
+	for i := 0; i < 40; i++ {
+		finalStatus = srv.ExecuteCmd(context.Background(), CmdRequest{Cmd: "job_status", Args: []string{jobID}})
+		if strings.Contains(finalStatus.Out, "status=done") {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !strings.Contains(finalStatus.Out, "bg-lane-ok") {
+		t.Fatalf("background job did not capture output: %+v", finalStatus)
+	}
+
+	// 4. Encrypted Shared Memory: store -> recall -> MatchHost -> delete!
+	rMem := srv.ExecuteCmd(context.Background(), CmdRequest{
+		Cmd: "memory_store",
+		Opts: map[string]any{
+			"key":   "karpat-k0",
+			"value": "K0 plan is €2.99/mo with 1 vCPU and 2 GB RAM",
+			"scope": "karpat.cloud",
+		},
+	})
+	if !rMem.OK {
+		t.Fatalf("memory_store failed: %+v", rMem)
+	}
+	rRec := srv.ExecuteCmd(context.Background(), CmdRequest{
+		Cmd:  "memory_recall",
+		Opts: map[string]any{"query": "2.99", "scope": "karpat.cloud"},
+	})
+	if !rRec.OK || !strings.Contains(rRec.Out, "karpat-k0") {
+		t.Fatalf("memory_recall failed: %+v", rRec)
+	}
+	if matches := srv.memory.MatchHost("https://karpat.cloud/vps/pricing", 5); len(matches) != 1 {
+		t.Fatalf("expected 1 host memory match, got %+v", matches)
+	}
+	if rDelMem := srv.ExecuteCmd(context.Background(), CmdRequest{Cmd: "memory_delete", Args: []string{"karpat-k0"}}); !rDelMem.OK {
+		t.Fatalf("memory_delete failed: %+v", rDelMem)
+	}
+
+	// 5. computer_do dry_run returns policy verdicts without executing!
+	rDry := srv.ExecuteCmd(context.Background(), CmdRequest{
+		Cmd: "do",
+		Opts: map[string]any{
+			"dry_run": true,
+			"steps": []any{
+				map[string]any{"cmd": "exec", "command": "echo safe"},
+				map[string]any{"cmd": "exec", "command": "rm -rf /"},
+			},
+		},
+	})
+	if !rDry.OK || !strings.Contains(rDry.Out, "dry_run:allowed") || !strings.Contains(rDry.Out, "dry_run:approval_required") {
+		t.Fatalf("unexpected dry_run result: %+v", rDry)
+	}
+}
