@@ -213,7 +213,7 @@ func connectOpenCode(ctx context.Context, opts Options) Result {
 		}
 	}
 
-	// Merge MCP + plugins non-destructively into ~/.config/opencode/opencode.json.
+	// Merge MCP (OpenCode v2 schema: mcp.servers) + plugins non-destructively into ~/.config/opencode/opencode.json.
 	doc, err := readJSONObject(cfgPath)
 	if err != nil {
 		return Result{Harness: "opencode", Err: err}
@@ -222,11 +222,35 @@ func connectOpenCode(ctx context.Context, opts Options) Result {
 		doc["$schema"] = "https://opencode.ai/config.json"
 	}
 	mcpMap := ensureObject(doc, "mcp")
-	mcpMap["karpat-computer"] = map[string]any{
+	servers := ensureObject(mcpMap, "servers")
+	// Migrate any legacy OpenCode v1 top-level MCP entries cleanly into mcp.servers
+	// so the v2 config schema remains valid alongside "plugins".
+	for k, v := range mcpMap {
+		if k == "servers" || k == "timeout" {
+			continue
+		}
+		if srv, ok := v.(map[string]any); ok {
+			migrated := map[string]any{}
+			for sk, sv := range srv {
+				if sk == "enabled" {
+					if b, ok := sv.(bool); ok && !b {
+						migrated["disabled"] = true
+					}
+					continue
+				}
+				migrated[sk] = sv
+			}
+			if _, exists := servers[k]; !exists {
+				servers[k] = migrated
+			}
+		}
+		delete(mcpMap, k)
+	}
+	servers["karpat-computer"] = map[string]any{
 		"type":    "remote",
 		"url":     opts.URL + "/mcp",
 		"headers": map[string]any{"Authorization": "Bearer " + opts.Token},
-		"enabled": true,
+		"pool":    true,
 	}
 
 	// Register the native OpenCode Desktop embedded Computer Panel plugin.

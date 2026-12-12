@@ -58,11 +58,12 @@ func TestConnectOpenCodePreservesConfigAndEmbedsPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	mcp := doc["mcp"].(map[string]any)
-	if _, ok := mcp["other-server"]; !ok {
-		t.Fatal("existing MCP server was clobbered")
+	servers := mcp["servers"].(map[string]any)
+	if _, ok := servers["other-server"]; !ok {
+		t.Fatal("existing MCP server was not preserved/migrated into mcp.servers")
 	}
-	kc := mcp["karpat-computer"].(map[string]any)
-	if kc["url"] != "http://127.0.0.1:7700/mcp" || kc["enabled"] != true {
+	kc := servers["karpat-computer"].(map[string]any)
+	if kc["url"] != "http://127.0.0.1:7700/mcp" || kc["pool"] != true {
 		t.Fatalf("unexpected karpat-computer mcp config: %+v", kc)
 	}
 	plugins := doc["plugins"].([]any)
