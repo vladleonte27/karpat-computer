@@ -654,7 +654,9 @@ func (s *Server) handleLibraryFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if r.URL.Query().Get("download") == "1" {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	if r.URL.Query().Get("download") == "1" || isDangerousInlineExt(abs) {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(abs)))
 	}
 	http.ServeFile(w, r, abs)

@@ -20,7 +20,7 @@ func TestAuthAndHoldAndMCP(t *testing.T) {
 	h := srv.Handler()
 
 	// 1. Unauthenticated requests rejected with 401.
-	req := httptest.NewRequest(http.MethodPost, "/cmd", bytes.NewBufferString(`{"cmd":"ping"}`))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7700/cmd", bytes.NewBufferString(`{"cmd":"ping"}`))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
@@ -28,7 +28,7 @@ func TestAuthAndHoldAndMCP(t *testing.T) {
 	}
 
 	// 2. /view?t=<token> sets HttpOnly cookie and strips token via 302 redirect.
-	req = httptest.NewRequest(http.MethodGet, "/view?t=test-secret-token-1234567890", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7700/view?t=test-secret-token-1234567890", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/view" {
@@ -42,7 +42,7 @@ func TestAuthAndHoldAndMCP(t *testing.T) {
 	// 3. Take Over blocks agent command with human_has_control=true, Hand Back unblocks.
 	postAuthed := func(path string, body any) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
-		r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7700"+path, bytes.NewReader(raw))
 		r.Header.Set("Authorization", "Bearer test-secret-token-1234567890")
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()

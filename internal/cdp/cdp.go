@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,6 +58,7 @@ type Config struct {
 	DisplayEnv    string   // If non-empty (Full Desktop mode), launch visible Chrome inside Xvfb display
 	ExtraEnv      []string // Extra environment for Chrome in desktop mode (D-Bus, cursor theme, ...)
 	BlockTracking bool     // Block ad pixels & analytics trackers (Ghost notrack rule)
+	LowRAM        bool     // Nano VPS profile (1 vCPU / <=2.5 GB RAM): cap renderers & V8 heap
 }
 
 type rpcReq struct {
@@ -358,6 +360,15 @@ func chromeArgs(cfg Config, displayEnv string, port int, root bool) []string {
 			winH -= 40
 		}
 	}
+	lowRAM := cfg.LowRAM || isLowRAMHost()
+	diskCache := "--disk-cache-size=33554432"
+	mediaCache := "--media-cache-size=16777216"
+	rendererLimit := "--renderer-process-limit=4"
+	if lowRAM {
+		diskCache = "--disk-cache-size=16777216"
+		mediaCache = "--media-cache-size=8388608"
+		rendererLimit = "--renderer-process-limit=2"
+	}
 	args := []string{
 		"--mute-audio",
 		"--no-first-run",
@@ -375,9 +386,9 @@ func chromeArgs(cfg Config, displayEnv string, port int, root bool) []string {
 		"--disable-popup-blocking",
 		"--disable-sync",
 		"--no-pings",
-		"--disk-cache-size=33554432",
-		"--media-cache-size=16777216",
-		"--renderer-process-limit=4",
+		diskCache,
+		mediaCache,
+		rendererLimit,
 		// Never show "Restore pages? Chrome didn't shut down correctly".
 		"--disable-session-crashed-bubble",
 		"--hide-crash-restore-bubble",
@@ -388,6 +399,9 @@ func chromeArgs(cfg Config, displayEnv string, port int, root bool) []string {
 		"--remote-debugging-address=127.0.0.1",
 		fmt.Sprintf("--remote-debugging-port=%d", port),
 		"--user-data-dir=" + cfg.ProfileDir,
+	}
+	if lowRAM {
+		args = append(args, "--js-flags=--max-old-space-size=256")
 	}
 	switch {
 	case displayEnv == "":
@@ -404,6 +418,33 @@ func chromeArgs(cfg Config, displayEnv string, port int, root bool) []string {
 		args = append([]string{"--no-sandbox"}, args...)
 	}
 	return args
+}
+
+// isLowRAMHost returns true on 1-vCPU or <=2.5 GiB RAM Nano VPS boxes so Chrome
+// automatically caps renderer processes & V8 heap to stay well inside 2 GB RAM.
+func isLowRAMHost() bool {
+	if runtime.NumCPU() <= 1 {
+		return true
+	}
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "MemTotal:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				if kb, err := strconv.Atoi(fields[1]); err == nil && kb > 0 && kb <= 2560*1024 {
+					return true
+				}
+			}
+			break
+		}
+	}
+	return false
 }
 
 // chromeEnv returns the environment for Chrome. The desktop's GTK dark theme is not

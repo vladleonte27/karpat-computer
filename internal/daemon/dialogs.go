@@ -172,11 +172,27 @@ func (s *Server) registerDialogRoutes(mux *http.ServeMux) {
 		}
 
 		// Determine secret fields and whether to persist into the encrypted VPS Vault.
+		// Always redact any sensitive-named field even if caller forgot type="password".
 		secretFields := map[string]bool{"password": true, "secret": true, "api_key": true, "token": true}
+		isSensitiveFieldName := func(name string) bool {
+			low := strings.ToLower(strings.TrimSpace(name))
+			for _, sub := range []string{"pass", "secret", "token", "api_key", "apikey", "cvv", "cvc", "card_number", "pin", "ssn", "otp", "private_key"} {
+				if strings.Contains(low, sub) {
+					return true
+				}
+			}
+			return false
+		}
 		hasSecretField := false
 		for _, f := range p.req.Fields {
-			if f.Type == "password" {
+			if f.Type == "password" || isSensitiveFieldName(f.Name) {
 				secretFields[f.Name] = true
+				hasSecretField = true
+			}
+		}
+		for k := range body.Values {
+			if isSensitiveFieldName(k) {
+				secretFields[k] = true
 				hasSecretField = true
 			}
 		}

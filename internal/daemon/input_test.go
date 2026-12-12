@@ -17,7 +17,7 @@ func TestInputBatchParsing(t *testing.T) {
 	defer srv.Close()
 	h := srv.Handler()
 	post := func(body string) (int, string) {
-		r := httptest.NewRequest(http.MethodPost, "/input", bytes.NewBufferString(body))
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7700/input", bytes.NewBufferString(body))
 		r.Header.Set("Authorization", "Bearer test-secret-token-1234567890")
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
@@ -46,7 +46,7 @@ func TestInputBatchParsing(t *testing.T) {
 		}
 	}
 
-	r := httptest.NewRequest(http.MethodGet, "/input", nil)
+	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7700/input", nil)
 	r.Header.Set("Authorization", "Bearer test-secret-token-1234567890")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)

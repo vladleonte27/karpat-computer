@@ -95,11 +95,20 @@ func (idx *Indexer) List(category, query string) ([]Artifact, error) {
 	return items, nil
 }
 
-// ResolveSafe validates a relative path and ensures it stays strictly inside root.
+// ResolveSafe validates a relative path and ensures it stays strictly inside root,
+// resolving symlinks and blocking vault/key material.
 func (idx *Indexer) ResolveSafe(rel string) (string, error) {
 	cleaned := filepath.Clean(filepath.FromSlash(strings.TrimLeft(strings.TrimSpace(rel), "/")))
 	if cleaned == "." || cleaned == "" || strings.HasPrefix(cleaned, "..") {
 		return "", fmt.Errorf("invalid artifact path")
+	}
+	baseLow := strings.ToLower(filepath.Base(cleaned))
+	if baseLow == "vault.enc" || baseLow == ".token" || strings.HasSuffix(baseLow, ".enc") || strings.HasSuffix(baseLow, ".key") || strings.HasSuffix(baseLow, ".pem") {
+		return "", fmt.Errorf("access to protected file denied")
+	}
+	realRoot, err := filepath.EvalSymlinks(idx.root)
+	if err != nil {
+		realRoot = idx.root
 	}
 	full := filepath.Join(idx.root, cleaned)
 	abs, err := filepath.Abs(full)
@@ -109,11 +118,18 @@ func (idx *Indexer) ResolveSafe(rel string) (string, error) {
 	if abs != idx.root && !strings.HasPrefix(abs, idx.root+string(filepath.Separator)) {
 		return "", fmt.Errorf("path escapes library root")
 	}
-	fi, err := os.Stat(abs)
+	realTarget, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("artifact not found")
+	}
+	if realTarget != realRoot && !strings.HasPrefix(realTarget, realRoot+string(filepath.Separator)) {
+		return "", fmt.Errorf("symlink escapes library root")
+	}
+	fi, err := os.Stat(realTarget)
 	if err != nil || fi.IsDir() {
 		return "", fmt.Errorf("artifact not found")
 	}
-	return abs, nil
+	return realTarget, nil
 }
 
 // SaveBytes writes a named artifact (e.g. captured screenshot) inside the library root.
@@ -122,11 +138,27 @@ func (idx *Indexer) SaveBytes(rel string, data []byte) (string, error) {
 	if cleaned == "." || cleaned == "" || strings.HasPrefix(cleaned, "..") {
 		return "", fmt.Errorf("invalid path")
 	}
+	realRoot, err := filepath.EvalSymlinks(idx.root)
+	if err != nil {
+		realRoot = idx.root
+	}
 	full := filepath.Join(idx.root, cleaned)
-	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+	abs, err := filepath.Abs(full)
+	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(full, data, 0o600); err != nil {
+	if abs != idx.root && !strings.HasPrefix(abs, idx.root+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes library root")
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		return "", err
+	}
+	if realDir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		if realDir != realRoot && !strings.HasPrefix(realDir, realRoot+string(filepath.Separator)) {
+			return "", fmt.Errorf("symlink escapes library root")
+		}
+	}
+	if err := os.WriteFile(abs, data, 0o600); err != nil {
 		return "", err
 	}
 	return filepath.ToSlash(cleaned), nil

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -59,11 +60,17 @@ type RedactedItem struct {
 }
 
 type diskEnvelope struct {
-	Version int    `json:"v"`
-	SaltHex string `json:"salt"`
-	Nonce   string `json:"nonce"`
-	Data    string `json:"data"`
+	Version    int    `json:"v"`
+	Iterations int    `json:"iter,omitempty"`
+	SaltHex    string `json:"salt"`
+	Nonce      string `json:"nonce"`
+	Data       string `json:"data"`
 }
+
+const (
+	legacyPBKDF2Iterations = 60000
+	pbkdf2Iterations       = 210000
+)
 
 // Store is a zero-dependency local AES-256-GCM encrypted credential vault stored on the user's VPS.
 type Store struct {
@@ -160,28 +167,132 @@ func (s *Store) ListRedacted(kindFilter ItemKind) []RedactedItem {
 	return out
 }
 
-// ResolveField retrieves one specific field for direct CDP autofill inside the Go daemon.
-// It accepts either an exact item ID or a domain name.
-func (s *Store) ResolveField(idOrDomain, field string) (value string, label string, err error) {
+// MatchDomain returns redacted vault items whose saved Domain matches rawURL's host.
+// Used by computer_observe to tell the agent which logins are ready for zero-knowledge autofill.
+func (s *Store) MatchDomain(rawURL string) []RedactedItem {
+	host := NormalizeHost(rawURL)
+	if host == "" {
+		return nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	var out []RedactedItem
+	for _, it := range s.items {
+		if it.Domain != "" && HostMatchesDomain(host, it.Domain) {
+			out = append(out, redact(it))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].UpdatedAt.After(out[j].UpdatedAt)
+	})
+	return out
+}
 
-	var found *Item
+// NormalizeHost extracts a lowercase, www.-stripped hostname from a URL or bare host string.
+func NormalizeHost(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			s = u.Hostname()
+		}
+	} else {
+		if idx := strings.IndexByte(s, '/'); idx >= 0 {
+			s = s[:idx]
+		}
+		if idx := strings.IndexByte(s, ':'); idx >= 0 {
+			s = s[:idx]
+		}
+	}
+	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "www.")
+}
+
+// HostMatchesDomain enforces domain-scoped credential binding:
+// a secret stored for itemDomain may ONLY be injected into an exact host match,
+// a subdomain of itemDomain, or a sibling subdomain sharing the same registrable base
+// (e.g. login.cloudflare.com <-> dash.cloudflare.com), NEVER an unrelated domain.
+func HostMatchesDomain(pageHost, itemDomain string) bool {
+	p := NormalizeHost(pageHost)
+	d := NormalizeHost(itemDomain)
+	if d == "" {
+		return true
+	}
+	if p == "" {
+		return false
+	}
+	if p == d || strings.HasSuffix(p, "."+d) || strings.HasSuffix(d, "."+p) {
+		return true
+	}
+	return registrableRoot(p) != "" && registrableRoot(p) == registrableRoot(d)
+}
+
+func registrableRoot(host string) string {
+	parts := strings.Split(host, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	// Handle common 2-label public suffixes (co.uk, com.au, co.jp, com.br, co.nz, org.uk).
+	last2 := parts[len(parts)-2] + "." + parts[len(parts)-1]
+	if len(parts) >= 3 && (last2 == "co.uk" || last2 == "org.uk" || last2 == "com.au" || last2 == "co.jp" || last2 == "com.br" || last2 == "co.nz") {
+		return parts[len(parts)-3] + "." + last2
+	}
+	return last2
+}
+
+func isSecretField(field string) bool {
+	switch strings.ToLower(strings.TrimSpace(field)) {
+	case "password", "pass", "secret", "api_key", "token":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Store) findLocked(idOrDomain string) *Item {
 	if it, ok := s.items[idOrDomain]; ok {
 		cp := it
-		found = &cp
-	} else {
-		want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(idOrDomain)), "www.")
-		for _, it := range s.items {
-			if it.Domain != "" && (it.Domain == want || strings.HasSuffix(want, "."+it.Domain)) {
+		return &cp
+	}
+	want := NormalizeHost(idOrDomain)
+	if want == "" {
+		return nil
+	}
+	var best *Item
+	for _, it := range s.items {
+		if it.Domain != "" && HostMatchesDomain(want, it.Domain) {
+			if best == nil || it.UpdatedAt.After(best.UpdatedAt) {
 				cp := it
-				found = &cp
-				break
+				best = &cp
 			}
 		}
 	}
+	return best
+}
+
+// ResolveField retrieves one specific field for direct CDP autofill inside the Go daemon.
+// It accepts either an exact item ID or a domain name.
+func (s *Store) ResolveField(idOrDomain, field string) (value string, label string, err error) {
+	v, lbl, _, err := s.ResolveForHost(idOrDomain, field, "")
+	return v, lbl, err
+}
+
+// ResolveForHost enforces strict domain binding before returning a password or API secret
+// when activePageURL is non-empty, preventing prompt-injection credential exfiltration to
+// attacker-controlled phishing domains.
+func (s *Store) ResolveForHost(idOrDomain, field, activePageURL string) (value string, label string, itemDomain string, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	found := s.findLocked(idOrDomain)
 	if found == nil {
-		return "", "", fmt.Errorf("no vault item matches %q", idOrDomain)
+		return "", "", "", fmt.Errorf("no vault item matches %q", idOrDomain)
+	}
+	if activePageURL != "" && isSecretField(field) && found.Domain != "" {
+		if !HostMatchesDomain(activePageURL, found.Domain) {
+			return "", "", found.Domain, fmt.Errorf("STOP [vault_domain_mismatch]: refusing to inject secret for %q into unrelated page host %q", found.Domain, NormalizeHost(activePageURL))
+		}
 	}
 
 	switch strings.ToLower(strings.TrimSpace(field)) {
@@ -206,12 +317,40 @@ func (s *Store) ResolveField(idOrDomain, field string) (value string, label stri
 	case "secret", "api_key", "token":
 		value = found.Secret
 	default:
-		return "", "", fmt.Errorf("unknown vault field %q", field)
+		return "", "", found.Domain, fmt.Errorf("unknown vault field %q", field)
 	}
 	if value == "" {
-		return "", "", fmt.Errorf("vault item %q has empty %q field", found.Label, field)
+		return "", "", found.Domain, fmt.Errorf("vault item %q has empty %q field", found.Label, field)
 	}
-	return value, found.Label + " (" + field + ")", nil
+	return value, found.Label + " (" + field + ")", found.Domain, nil
+}
+
+// ResolveLoginForHost resolves both username and password for one-call autonomous login,
+// enforcing strict domain binding against activePageURL.
+func (s *Store) ResolveLoginForHost(idOrDomain, activePageURL string) (username, password, label string, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	key := strings.TrimSpace(idOrDomain)
+	if key == "" {
+		key = NormalizeHost(activePageURL)
+	}
+	found := s.findLocked(key)
+	if found == nil {
+		return "", "", "", fmt.Errorf("no vault login matches %q", key)
+	}
+	if activePageURL != "" && found.Domain != "" && !HostMatchesDomain(activePageURL, found.Domain) {
+		return "", "", "", fmt.Errorf("STOP [vault_domain_mismatch]: refusing to inject login for %q into unrelated page host %q", found.Domain, NormalizeHost(activePageURL))
+	}
+	username = found.Username
+	if username == "" {
+		username = found.Email
+	}
+	password = found.Password
+	if username == "" && password == "" {
+		return "", "", "", fmt.Errorf("vault item %q has no username or password", found.Label)
+	}
+	return username, password, found.Label, nil
 }
 
 func redact(it Item) RedactedItem {
@@ -229,6 +368,12 @@ func redact(it Item) RedactedItem {
 	}
 }
 
+func zeroBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
 func (s *Store) saveLocked() error {
 	if s.path == "" {
 		return nil
@@ -237,11 +382,13 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
+	defer zeroBytes(plain)
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return err
 	}
-	key := pbkdf2SHA256([]byte(s.secret), salt, 60000, 32)
+	key := pbkdf2SHA256([]byte(s.secret), salt, pbkdf2Iterations, 32)
+	defer zeroBytes(key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return err
@@ -256,16 +403,26 @@ func (s *Store) saveLocked() error {
 	}
 	sealed := gcm.Seal(nil, nonce, plain, []byte("karpat-vault-v1"))
 	env := diskEnvelope{
-		Version: 1,
-		SaltHex: hex.EncodeToString(salt),
-		Nonce:   hex.EncodeToString(nonce),
-		Data:    hex.EncodeToString(sealed),
+		Version:    1,
+		Iterations: pbkdf2Iterations,
+		SaltHex:    hex.EncodeToString(salt),
+		Nonce:      hex.EncodeToString(nonce),
+		Data:       hex.EncodeToString(sealed),
 	}
 	raw, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.path, raw, 0o600)
+	// Atomic 0600 write via temp file + rename so crashes never corrupt vault.enc.
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, s.path)
 }
 
 func (s *Store) load() error {
@@ -289,7 +446,12 @@ func (s *Store) load() error {
 	if err != nil {
 		return err
 	}
-	key := pbkdf2SHA256([]byte(s.secret), salt, 60000, 32)
+	iters := env.Iterations
+	if iters < legacyPBKDF2Iterations {
+		iters = legacyPBKDF2Iterations
+	}
+	key := pbkdf2SHA256([]byte(s.secret), salt, iters, 32)
+	defer zeroBytes(key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return err
@@ -302,6 +464,7 @@ func (s *Store) load() error {
 	if err != nil {
 		return fmt.Errorf("vault decrypt failed (wrong token/master key?): %w", err)
 	}
+	defer zeroBytes(plain)
 	return json.Unmarshal(plain, &s.items)
 }
 

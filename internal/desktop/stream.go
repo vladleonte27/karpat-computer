@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -33,13 +34,19 @@ var grabVariants = [][]string{
 }
 
 func grabArgs(disp string, w, h, variant int) []string {
+	fps := streamFPS
+	qual := streamQuality
+	if runtime.NumCPU() <= 1 {
+		fps = 12
+		qual = "6"
+	}
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
-		"-f", "x11grab", "-draw_mouse", "1", "-framerate", fmt.Sprint(streamFPS),
+		"-f", "x11grab", "-draw_mouse", "1", "-framerate", fmt.Sprint(fps),
 		"-video_size", fmt.Sprintf("%dx%d", w, h), "-i", disp,
 	}
 	args = append(args, grabVariants[variant]...)
-	return append(args, "-threads", "1", "-c:v", "mjpeg", "-q:v", streamQuality,
+	return append(args, "-threads", "1", "-c:v", "mjpeg", "-q:v", qual,
 		"-flush_packets", "1", "-f", "image2pipe", "-")
 }
 

@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -97,13 +99,31 @@ func runServe(args []string) {
 	display := fs.String("display", envOr("KC_DISPLAY", ":90"), "X11 display for desktop mode")
 	vncPort := fs.Int("vnc-port", 5900, "Localhost x11vnc port for desktop mode")
 	sessionName := fs.String("session", envOr("KC_SESSION", "default"), "Session name")
-	width := fs.Int("width", 1440, "Desktop / viewport width")
-	height := fs.Int("height", 900, "Desktop / viewport height")
+	width := fs.Int("width", 0, "Desktop / viewport width (default 1440, or 1280 on 1-vCPU/2GB Nano VPS)")
+	height := fs.Int("height", 0, "Desktop / viewport height (default 900, or 720 on 1-vCPU/2GB Nano VPS)")
 	holdWait := fs.Int("hold-wait", 60, "Seconds agent waits when human clicks Take Over or Approval Gate")
 	allowExec := fs.Bool("allow-exec", os.Getenv("KC_ALLOW_EXEC") == "true", "Allow shell exec tool on VPS")
 	allowTracking := fs.Bool("allow-tracking", os.Getenv("KC_ALLOW_TRACKING") == "true", "Disable ad-pixel tracking blocker")
 	noPointer := fs.Bool("no-pointer", false, "Disable animated pink agent pointer")
 	_ = fs.Parse(args)
+
+	if *width <= 0 || *height <= 0 {
+		if isNanoVPS() {
+			if *width <= 0 {
+				*width = 1280
+			}
+			if *height <= 0 {
+				*height = 720
+			}
+		} else {
+			if *width <= 0 {
+				*width = 1440
+			}
+			if *height <= 0 {
+				*height = 900
+			}
+		}
+	}
 
 	resolvedToken := strings.TrimSpace(*token)
 	if resolvedToken == "" && *tokenFile != "" {
@@ -450,4 +470,31 @@ func resolveClientToken() string {
 		}
 	}
 	return ""
+}
+
+// isNanoVPS detects 1-vCPU or <=2.5 GiB RAM Linux boxes so karpat-computer automatically
+// picks the ultra-lean 1280x720 desktop viewport and Chrome Nano memory profile.
+func isNanoVPS() bool {
+	if runtime.NumCPU() <= 1 {
+		return true
+	}
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "MemTotal:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				if kb, err := strconv.Atoi(fields[1]); err == nil && kb > 0 && kb <= 2560*1024 {
+					return true
+				}
+			}
+			break
+		}
+	}
+	return false
 }

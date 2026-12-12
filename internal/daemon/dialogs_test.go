@@ -52,7 +52,7 @@ func TestVaultRequestZeroKnowledgeFlow(t *testing.T) {
 
 	// Human submits secret directly to POST /dialogs/{id}/resolve.
 	payload := `{"action":"submit","values":{"username":"vlad@karpat.cloud","password":"UltraSecretPassword999!"}}`
-	req := httptest.NewRequest(http.MethodPost, "/dialogs/"+dlg.ID+"/resolve", bytes.NewBufferString(payload))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7700/dialogs/"+dlg.ID+"/resolve", bytes.NewBufferString(payload))
 	req.Header.Set("Authorization", "Bearer test-secret-token-123456")
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -118,7 +118,7 @@ func TestAskDialogReturnsUserChoices(t *testing.T) {
 		t.Fatal("expected pending ask_dialog")
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/dialogs/"+dlg.ID+"/resolve", bytes.NewBufferString(`{"action":"Continue","values":{"region":"Bucharest (RO)"}}`))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7700/dialogs/"+dlg.ID+"/resolve", bytes.NewBufferString(`{"action":"Continue","values":{"region":"Bucharest (RO)"}}`))
 	req.Header.Set("Authorization", "Bearer test-secret-token-123456")
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
